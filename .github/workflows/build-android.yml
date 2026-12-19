@@ -3,7 +3,15 @@ name: Build Android (Capacitor)
 on:
   workflow_dispatch:
   push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/build-android.yml"
     tags: ["v*"]
+  pull_request:
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/build-android.yml"
 
 jobs:
   android:
@@ -11,37 +19,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check if Capacitor Android project exists
-        id: check
-        run: |
-          if [ -d "apps/web/android" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Capacitor Android project (apps/web/android) not initialized yet (Phase 3)."
-          fi
-
       - uses: pnpm/action-setup@v4
-        if: steps.check.outputs.ready == 'true'
         with:
           version: 11.7.0
 
       - uses: actions/setup-node@v4
-        if: steps.check.outputs.ready == 'true'
         with:
           node-version: "22"
 
       - uses: actions/setup-java@v4
-        if: steps.check.outputs.ready == 'true'
         with:
           distribution: temurin
           java-version: "21"
 
-      - uses: android-actions/setup-android@v3
-        if: steps.check.outputs.ready == 'true'
+      - name: Ensure Android SDK 35 is installed
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          yes | "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0" >/dev/null
 
       - name: Build Web & sync Capacitor Android
-        if: steps.check.outputs.ready == 'true'
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.FIREBASE_AUTH_DOMAIN }}
@@ -49,18 +48,19 @@ jobs:
           VITE_FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
           VITE_API_BASE_URL: ${{ vars.ANDROID_API_BASE_URL }}
         run: |
-          pnpm install --no-frozen-lockfile
+          pnpm install --frozen-lockfile
           pnpm build:web
           pnpm --filter @cloud-reader/web exec cap sync android
 
       - name: Assemble debug APK
-        if: steps.check.outputs.ready == 'true'
         working-directory: apps/web/android
-        run: ./gradlew assembleDebug
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload debug APK artifact
-        if: steps.check.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: cloud-reader-android-debug
           path: apps/web/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
