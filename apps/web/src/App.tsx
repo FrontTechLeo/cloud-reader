@@ -1,50 +1,84 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
-import { logout, subscribeAuth } from './lib/firebase';
+import { getCachedSessionHint, logout, subscribeAuth } from './lib/firebase';
+import { prewarmApi } from './lib/api';
+import {
+  applyThemeToDocument,
+  loadReaderSettings,
+  saveReaderSettings,
+  type ReaderSettings,
+} from './lib/theme';
 import { LoginView } from './components/LoginView';
 import { ShelfView } from './components/ShelfView';
-import { ReaderView } from './components/ReaderView';
+
+const ReaderView = lazy(() =>
+  import('./components/ReaderView').then((m) => ({ default: m.ReaderView })),
+);
 
 export function App() {
+  const [cachedHint, setCachedHint] = useState(() => getCachedSessionHint());
   const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [authResolved, setAuthResolved] = useState(false);
+  const [settings, setSettings] = useState<ReaderSettings>(() => loadReaderSettings());
   const [activeArchiveId, setActiveArchiveId] = useState<string | null>(() => {
     const param = new URLSearchParams(window.location.search).get('archive');
     return param || null;
   });
 
   useEffect(() => {
+    applyThemeToDocument(settings.theme);
+  }, [settings.theme]);
+
+  useEffect(() => {
+    prewarmApi();
     return subscribeAuth((u) => {
       setUser(u);
-      setAuthReady(true);
+      setCachedHint(u ? { email: u.email } : null);
+      setAuthResolved(true);
     });
   }, []);
 
-  if (!authReady) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
-        正在初始化...
-      </div>
-    );
+  function handleChangeSettings(next: ReaderSettings) {
+    setSettings(next);
+    saveReaderSettings(next);
   }
 
-  if (!user) {
+  // Zero-blocking boot: show cached shelf or login immediately while Firebase verifies session silently.
+  const isSignedIn = authResolved ? Boolean(user) : Boolean(cachedHint);
+  const displayEmail = user?.email ?? cachedHint?.email ?? null;
+
+  if (!isSignedIn) {
     return <LoginView />;
   }
 
   if (activeArchiveId) {
     return (
-      <ReaderView
-        archiveId={activeArchiveId}
-        onBack={() => setActiveArchiveId(null)}
-      />
+      <Suspense
+        fallback={
+          <div className="cr-reader-surface cr-muted flex min-h-screen items-center justify-center text-sm">
+            正在打开阅读器...
+          </div>
+        }
+      >
+        <ReaderView
+          archiveId={activeArchiveId}
+          settings={settings}
+          onChangeSettings={handleChangeSettings}
+          onBack={() => setActiveArchiveId(null)}
+        />
+      </Suspense>
     );
   }
 
   return (
     <ShelfView
-      userEmail={user.email}
-      onLogout={() => void logout()}
+      userEmail={displayEmail}
+      settings={settings}
+      onChangeSettings={handleChangeSettings}
+      onLogout={() => {
+        setCachedHint(null);
+        void logout();
+      }}
       onOpenArchive={(id) => setActiveArchiveId(id)}
     />
   );

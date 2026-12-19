@@ -34,8 +34,6 @@ import { formatRemaining, isExternalHref, resolveRelativePath } from '../lib/pat
 import {
   FONT_STACKS,
   isDarkTheme,
-  loadReaderSettings,
-  saveReaderSettings,
   type ReaderSettings,
 } from '../lib/theme';
 import {
@@ -57,6 +55,8 @@ import {
 
 interface ReaderViewProps {
   archiveId: string;
+  settings: ReaderSettings;
+  onChangeSettings: (next: ReaderSettings) => void;
   onBack: () => void;
 }
 
@@ -85,7 +85,12 @@ function extractText(node: unknown): string {
   return '';
 }
 
-export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
+export function ReaderView({
+  archiveId,
+  settings,
+  onChangeSettings,
+  onBack,
+}: ReaderViewProps) {
   const [manifest, setManifest] = useState<ManifestResponse | null>(null);
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const [docCache, setDocCache] = useState<Record<string, string>>({});
@@ -98,7 +103,6 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [fmExpanded, setFmExpanded] = useState(false);
-  const [settings, setSettings] = useState<ReaderSettings>(() => loadReaderSettings());
   const [headings, setHeadings] = useState<HeadingItem[]>([]);
   const [activeHeading, setActiveHeading] = useState<string>('');
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -116,10 +120,6 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   const attemptedSignRef = useRef<Set<string>>(new Set());
 
   const dark = isDarkTheme(settings.theme);
-
-  useEffect(() => {
-    saveReaderSettings(settings);
-  }, [settings]);
 
   useEffect(() => {
     assetUrlsRef.current = assetUrls;
@@ -381,7 +381,7 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
 
   if (loading) {
     return (
-      <div className={`theme-${settings.theme} cr-surface flex min-h-screen items-center justify-center text-sm`}>
+      <div className="cr-reader-surface cr-muted flex min-h-screen items-center justify-center text-sm">
         正在加载文档包...
       </div>
     );
@@ -389,12 +389,12 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
 
   if (!manifest) {
     return (
-      <div className={`theme-${settings.theme} cr-surface flex min-h-screen flex-col items-center justify-center gap-4 p-4`}>
-        <p className="text-sm text-rose-600">{error || '无法打开文档包'}</p>
+      <div className="cr-reader-surface flex min-h-screen flex-col items-center justify-center gap-4 p-4">
+        <p className="text-sm text-rose-500">{error || '无法打开文档包'}</p>
         <button
           type="button"
           onClick={onBack}
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm text-white"
+          className="cr-btn-primary rounded-full px-5 py-2 text-sm font-semibold"
         >
           返回书架
         </button>
@@ -403,8 +403,8 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   }
 
   return (
-    <div className={`theme-${settings.theme} cr-surface safe-area-pad flex h-screen flex-col ${dark ? 'dark' : ''}`}>
-      <header className="cr-border flex h-13 shrink-0 items-center justify-between border-b px-3 sm:px-4">
+    <div className="cr-reader-surface safe-area-pad flex h-screen flex-col">
+      <header className="cr-header flex h-13 shrink-0 items-center justify-between border-b px-3 backdrop-blur-md sm:px-4">
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
@@ -449,21 +449,19 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
 
           {settingsOpen && (
             <div className="absolute right-0 top-10 z-40">
-              <TypographyPopover settings={settings} onChange={setSettings} />
+              <TypographyPopover settings={settings} onChange={onChangeSettings} />
             </div>
           )}
 
-          <span className="hidden text-xs opacity-60 md:inline">
+          <span className="cr-muted hidden text-xs md:inline">
             {manifest.archive.is_pinned ? '永久保存' : formatRemaining(manifest.archive.remaining_seconds)}
           </span>
           <button
             type="button"
             onClick={() => void handleToggleOffline()}
             disabled={offlineCaching}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs ${
-              isOffline
-                ? 'bg-sky-500/15 text-sky-600'
-                : 'border border-slate-400/30 hover:bg-slate-500/10'
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold ${
+              isOffline ? 'cr-badge-temp' : 'cr-border border hover:bg-slate-500/10'
             } disabled:opacity-50`}
             title={isOffline ? '点击清除离线缓存' : '一键缓存整包用于离线阅读'}
           >
@@ -476,10 +474,10 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
           <button
             type="button"
             onClick={() => void togglePin()}
-            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold ${
               manifest.archive.is_pinned
-                ? 'bg-emerald-500/15 text-emerald-600'
-                : 'border border-slate-400/30 hover:bg-slate-500/10'
+                ? 'cr-badge-pin'
+                : 'cr-border border hover:bg-slate-500/10'
             }`}
           >
             {manifest.archive.is_pinned ? (
@@ -530,9 +528,9 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
                     setCurrentFile(f.path);
                     setSidebarOpen(false);
                   }}
-                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                  className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
                     active
-                      ? 'bg-indigo-500/15 font-medium text-indigo-500'
+                      ? 'cr-active-nav font-semibold'
                       : 'opacity-80 hover:bg-slate-500/10 hover:opacity-100'
                   }`}
                 >
@@ -688,9 +686,10 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
                     href={`#${h.id}`}
                     className={`block truncate transition ${
                       activeHeading === h.id
-                        ? 'font-semibold text-indigo-500'
-                        : 'opacity-70 hover:opacity-100'
+                        ? 'font-semibold'
+                        : 'cr-muted hover:opacity-100'
                     }`}
+                    style={activeHeading === h.id ? { color: 'var(--cr-primary)' } : undefined}
                   >
                     {h.text}
                   </a>

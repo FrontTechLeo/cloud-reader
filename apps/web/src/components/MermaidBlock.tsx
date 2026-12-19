@@ -1,6 +1,5 @@
 import { useEffect, useId, useState } from 'react';
 import { Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
-import mermaid from 'mermaid';
 
 interface MermaidBlockProps {
   chart: string;
@@ -16,14 +15,14 @@ export function MermaidBlock({ chart, dark }: MermaidBlockProps) {
 
   useEffect(() => {
     let cancelled = false;
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: dark ? 'dark' : 'default',
-    });
-    mermaid
-      .render(`mmd_${uid}`, chart)
-      .then((res) => {
+    import('mermaid')
+      .then(async ({ default: mermaid }) => {
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: dark ? 'dark' : 'default',
+        });
+        const res = await mermaid.render(`mmd_${uid}`, chart);
         if (!cancelled) {
           setSvg(res.svg);
           setError(null);
@@ -38,18 +37,18 @@ export function MermaidBlock({ chart, dark }: MermaidBlockProps) {
   }, [chart, dark, uid]);
 
   const controls = (
-    <div className="flex items-center gap-1 rounded-lg border border-slate-300/60 bg-white/90 px-1.5 py-1 text-xs text-slate-700 shadow-xs">
-      <button type="button" onClick={() => setScale((s) => Math.max(0.4, s - 0.2))} className="p-1 hover:bg-slate-100 rounded" title="缩小">
+    <div className="cr-card cr-border flex items-center gap-1 rounded-lg border px-1.5 py-1 text-xs shadow-xs">
+      <button type="button" onClick={() => setScale((s) => Math.max(0.4, s - 0.2))} className="rounded p-1 hover:bg-slate-500/10" title="缩小">
         <ZoomOut className="h-3.5 w-3.5" />
       </button>
       <span className="min-w-10 text-center">{Math.round(scale * 100)}%</span>
-      <button type="button" onClick={() => setScale((s) => Math.min(3, s + 0.2))} className="p-1 hover:bg-slate-100 rounded" title="放大">
+      <button type="button" onClick={() => setScale((s) => Math.min(3, s + 0.2))} className="rounded p-1 hover:bg-slate-500/10" title="放大">
         <ZoomIn className="h-3.5 w-3.5" />
       </button>
-      <button type="button" onClick={() => setScale(1)} className="p-1 hover:bg-slate-100 rounded" title="重置">
+      <button type="button" onClick={() => setScale(1)} className="rounded p-1 hover:bg-slate-500/10" title="重置">
         <RotateCcw className="h-3.5 w-3.5" />
       </button>
-      <button type="button" onClick={() => setFullscreen((v) => !v)} className="p-1 hover:bg-slate-100 rounded" title="全屏切换">
+      <button type="button" onClick={() => setFullscreen((v) => !v)} className="rounded p-1 hover:bg-slate-500/10" title="全屏切换">
         {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
       </button>
     </div>
@@ -66,11 +65,15 @@ export function MermaidBlock({ chart, dark }: MermaidBlockProps) {
 
   const content = (
     <div className="overflow-auto p-4 text-center">
-      <div
-        className="inline-block origin-top-center transition-transform"
-        style={{ transform: `scale(${scale})` }}
-        dangerouslySetInnerHTML={{ __html: svg }}
-      />
+      {svg ? (
+        <div
+          className="inline-block transition-transform"
+          style={{ transform: `scale(${scale})`, transformOrigin: 'top center' }}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      ) : (
+        <div className="cr-muted py-6 text-xs">正在渲染图表...</div>
+      )}
     </div>
   );
 
@@ -78,17 +81,15 @@ export function MermaidBlock({ chart, dark }: MermaidBlockProps) {
     return (
       <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/90 p-4">
         <div className="mb-2 flex justify-end">{controls}</div>
-        <div className="flex-1 overflow-auto rounded-xl bg-white p-4 dark:bg-slate-900">
-          {content}
-        </div>
+        <div className="cr-card flex-1 overflow-auto rounded-xl p-4">{content}</div>
       </div>
     );
   }
 
   return (
-    <div className="my-4 overflow-hidden rounded-xl border border-slate-300/60 bg-white/80 dark:bg-slate-900/40">
-      <div className="flex items-center justify-between border-b border-slate-200/70 px-3 py-1.5 text-xs text-slate-500">
-        <span>Mermaid 图表</span>
+    <div className="cr-card cr-border my-4 overflow-hidden rounded-xl border">
+      <div className="cr-border cr-sidebar flex items-center justify-between border-b px-3 py-1.5 text-xs">
+        <span className="cr-muted">Mermaid 图表</span>
         {controls}
       </div>
       {content}

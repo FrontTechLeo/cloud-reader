@@ -4,8 +4,8 @@
   "description": "Private serverless Markdown reader with offline caching",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#4f46e5",
+  "background_color": "#f7f9fc",
+  "theme_color": "#e86b8b",
   "icons": [
     {
       "src": "/icon.svg",

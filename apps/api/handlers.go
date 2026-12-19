@@ -277,12 +277,23 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	assetURLs := map[string]string{}
+	var pathsToSign []string
 	if len(a.Files) <= s.cfg.SignMaxInline {
-		paths := make([]string, 0, len(a.Files))
+		pathsToSign = make([]string, 0, len(a.Files))
 		for _, f := range a.Files {
-			paths = append(paths, f.Path)
+			pathsToSign = append(pathsToSign, f.Path)
 		}
-		signed, err := s.signer.SignGetBatch(r.Context(), a.GCSPrefix, paths)
+	} else {
+		// Always pre-sign the target entry file (or last-read file) so the reader opens in 1 round-trip.
+		if progress != nil && progress.CurrentFile != "" {
+			pathsToSign = append(pathsToSign, progress.CurrentFile)
+		}
+		if a.EntryFile != "" && (progress == nil || progress.CurrentFile != a.EntryFile) {
+			pathsToSign = append(pathsToSign, a.EntryFile)
+		}
+	}
+	if len(pathsToSign) > 0 {
+		signed, err := s.signer.SignGetBatch(r.Context(), a.GCSPrefix, pathsToSign)
 		if err != nil {
 			log.Printf("sign get manifest %s: %v", id, err)
 			writeError(w, http.StatusInternalServerError, "failed to sign asset URLs")
@@ -416,14 +427,14 @@ func (s *Server) togglePin(w http.ResponseWriter, r *http.Request, pin bool) {
 		return
 	}
 
-	// Best-effort cleanup of the old prefix to avoid duplicate storage cost.
-	go func(prefix string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if err := s.objects.DeletePrefix(ctx, prefix); err != nil {
-			log.Printf("async cleanup prefix %s failed: %v", prefix, err)
-		}
-	}(oldPrefix)
+	s.signer.InvalidatePrefix(oldPrefix)
+
+	// Run bounded synchronous cleanup before returning so Cloud Run CPU throttling does not drop it.
+	cleanupCtx, cleanupCancel := context.WithTimeout(r.Context(), 15*time.Second)
+	if err := s.objects.DeletePrefix(cleanupCtx, oldPrefix); err != nil {
+		log.Printf("cleanup prefix %s incomplete: %v", oldPrefix, err)
+	}
+	cleanupCancel()
 
 	resp := map[string]any{
 		"archive_id": id,
@@ -518,13 +529,14 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go func(prefix string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if err := s.objects.DeletePrefix(ctx, prefix); err != nil {
-			log.Printf("async delete prefix %s failed: %v", prefix, err)
-		}
-	}(a.GCSPrefix)
+	s.signer.InvalidatePrefix(a.GCSPrefix)
+
+	// Bounded synchronous cleanup prevents Cloud Run CPU throttling from leaving orphan objects.
+	cleanupCtx, cleanupCancel := context.WithTimeout(r.Context(), 15*time.Second)
+	if err := s.objects.DeletePrefix(cleanupCtx, a.GCSPrefix); err != nil {
+		log.Printf("delete prefix %s incomplete: %v", a.GCSPrefix, err)
+	}
+	cleanupCancel()
 
 	writeJSON(w, http.StatusOK, map[string]any{"archive_id": id, "deleted": true})
 }

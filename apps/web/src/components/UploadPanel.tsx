@@ -21,7 +21,12 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
 
   const busy = progress !== null && progress.phase !== 'done';
 
-  async function runUpload(task: Promise<{ title: string; assets: Awaited<ReturnType<typeof collectFromFileList>>['assets'] }>) {
+  async function runUpload(
+    task: Promise<{
+      title: string;
+      assets: Awaited<ReturnType<typeof collectFromFileList>>['assets'];
+    }>,
+  ) {
     setError(null);
     try {
       const { title, assets } = await task;
@@ -56,25 +61,24 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
         className={`rounded-2xl border-2 border-dashed p-6 text-center transition ${
-          dragging
-            ? 'border-indigo-500 bg-indigo-50'
-            : 'border-slate-300 bg-white hover:border-slate-400'
+          dragging ? 'cr-badge-pin' : 'cr-card hover:opacity-95'
         }`}
+        style={dragging ? { borderColor: 'var(--cr-primary)' } : { borderColor: 'var(--cr-border)' }}
       >
-        <UploadCloud className="mx-auto mb-2 h-8 w-8 text-indigo-500" />
-        <p className="text-sm font-medium text-slate-800">
-          拖入文件夹、多个 .md 文件或 .zip 压缩包
-        </p>
-        <p className="mt-1 text-xs text-slate-500">
+        <div className="cr-badge-pin mx-auto mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl">
+          <UploadCloud className="h-6 w-6" />
+        </div>
+        <p className="text-sm font-semibold">拖入文件夹、多个 .md 文件或 .zip 压缩包</p>
+        <p className="cr-muted mt-1 text-xs">
           自动忽略 .git / node_modules，自动兼容 UTF-8 / GB18030，单包 ≤ 500 文件 / 100 MB
         </p>
 
-        <div className="mt-4 flex flex-wrap justify-center gap-2">
+        <div className="mt-4 flex flex-wrap justify-center gap-2.5">
           <button
             type="button"
             disabled={busy}
             onClick={() => dirInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="cr-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold shadow-xs transition disabled:opacity-50"
           >
             <FolderUp className="h-4 w-4" />
             选择文件夹
@@ -83,7 +87,7 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
             type="button"
             disabled={busy}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="cr-btn-ghost inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition disabled:opacity-50"
           >
             <FileArchive className="h-4 w-4" />
             选择 .md / .zip
@@ -119,7 +123,7 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
 
         {progress && (
           <div className="mx-auto mt-4 max-w-md text-left">
-            <div className="mb-1 flex justify-between text-xs text-slate-600">
+            <div className="cr-muted mb-1 flex justify-between text-xs">
               <span>
                 {progress.phase === 'preparing' && '正在初始化上传签名...'}
                 {progress.phase === 'uploading' &&
@@ -131,16 +135,19 @@ export function UploadPanel({ onUploaded }: UploadPanelProps) {
                 {formatBytes(progress.uploadedBytes)} / {formatBytes(progress.totalBytes)}
               </span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-slate-200">
+            <div className="h-2 overflow-hidden rounded-full bg-slate-500/20">
               <div
-                className="h-full bg-indigo-600 transition-all"
-                style={{ width: `${progress.phase === 'done' ? 100 : pct}%` }}
+                className="h-full rounded-full transition-all"
+                style={{
+                  width: `${progress.phase === 'done' ? 100 : pct}%`,
+                  backgroundColor: 'var(--cr-primary)',
+                }}
               />
             </div>
           </div>
         )}
 
-        {error && <p className="mt-3 text-xs text-rose-600">{error}</p>}
+        {error && <p className="mt-3 text-xs text-rose-500">{error}</p>}
       </div>
     </div>
   );

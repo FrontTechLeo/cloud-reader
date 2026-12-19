@@ -22,27 +22,27 @@ export function LoginView() {
   }
 
   return (
-    <div className="safe-area-pad flex min-h-screen items-center justify-center bg-slate-100 p-4">
-      <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+    <div className="cr-surface safe-area-pad flex min-h-screen items-center justify-center p-4">
+      <div className="cr-card w-full max-w-sm rounded-2xl border p-8 shadow-sm">
         <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
+          <div className="cr-btn-primary flex h-11 w-11 items-center justify-center rounded-2xl shadow-xs">
             <BookOpen className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">Cloud Reader</h1>
-            <p className="text-xs text-slate-500">私有 Markdown 云端阅读器</p>
+            <h1 className="text-lg font-bold tracking-tight">Cloud Reader</h1>
+            <p className="cr-muted text-xs">私有 Markdown 云端阅读器</p>
           </div>
         </div>
 
         {!isFirebaseConfigured && (
-          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+          <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">
             当前环境缺少 <code>VITE_FIREBASE_*</code> 配置，请参考 <code>apps/web/.env.example</code> 完成配置。
           </div>
         )}
 
         <form onSubmit={onSubmit} className="space-y-4">
           <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="email">
+            <label className="mb-1.5 block text-sm font-medium" htmlFor="email">
               邮箱
             </label>
             <input
@@ -52,13 +52,13 @@ export function LoginView() {
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              className="cr-input w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none transition"
               placeholder="name@example.com"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="password">
+            <label className="mb-1.5 block text-sm font-medium" htmlFor="password">
               密码
             </label>
             <input
@@ -68,18 +68,18 @@ export function LoginView() {
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              className="cr-input w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none transition"
             />
           </div>
 
           {error && (
-            <p className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</p>
+            <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-500">{error}</p>
           )}
 
           <button
             type="submit"
             disabled={submitting || !isFirebaseConfigured}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+            className="cr-btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold shadow-xs transition disabled:opacity-50"
           >
             <Lock className="h-4 w-4" />
             {submitting ? '登录中...' : '登录'}

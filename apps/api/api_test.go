@@ -22,7 +22,9 @@ func (f *fakeVerifier) VerifyIDToken(_ context.Context, tok string) (string, err
 	return "", errors.New("invalid token")
 }
 
-type fakeSigner struct{}
+type fakeSigner struct {
+	invalidated []string
+}
 
 func (f *fakeSigner) SignPutBatch(_ context.Context, prefix string, files []ArchiveFile, maxFileBytes int64) ([]SignedUpload, error) {
 	out := make([]SignedUpload, len(files))
@@ -45,6 +47,10 @@ func (f *fakeSigner) SignGetBatch(_ context.Context, prefix string, paths []stri
 		out[p] = "https://storage.example/" + prefix + p + "?sig=get"
 	}
 	return out, nil
+}
+
+func (f *fakeSigner) InvalidatePrefix(prefix string) {
+	f.invalidated = append(f.invalidated, prefix)
 }
 
 type memStore struct {
@@ -280,12 +286,36 @@ func TestAuthAndCORSAndInitCompleteFlow(t *testing.T) {
 		t.Fatalf("expected 1 temp item with remaining_seconds, got %+v", listResp.Items)
 	}
 
-	// Pin -> 200
+	// Pin -> 200 and invalidates old prefix cache
 	req = httptest.NewRequest(http.MethodPost, "/api/archives/"+initResp.ArchiveID+"/pin", nil)
 	req.Header.Set("Authorization", "Bearer good")
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("want 200 pin, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSignerCacheAndInvalidate(t *testing.T) {
+	s := NewIAMBlobSigner("bucket", "signer@test.iam.gserviceaccount.com", nil)
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+
+	s.putCached(map[string]string{
+		"temp/abc/README.md": "https://signed/readme",
+		"temp/xyz/README.md": "https://signed/other",
+	}, now)
+
+	got, err := s.SignGetBatch(context.Background(), "temp/abc/", []string{"README.md"})
+	if err != nil || got["README.md"] != "https://signed/readme" {
+		t.Fatalf("expected cache hit, got %v err=%v", got, err)
+	}
+
+	s.InvalidatePrefix("temp/abc/")
+	if _, ok := s.getCached("temp/abc/README.md", now); ok {
+		t.Fatal("expected invalidated prefix entry to be removed")
+	}
+	if _, ok := s.getCached("temp/xyz/README.md", now); !ok {
+		t.Fatal("expected unrelated prefix entry to remain cached")
 	}
 }

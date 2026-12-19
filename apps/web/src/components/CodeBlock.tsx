@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Copy } from 'lucide-react';
-import { codeToHtml } from 'shiki';
+import { highlightCode } from '../lib/shikiHighlighter';
 
 interface CodeBlockProps {
   code: string;
@@ -18,10 +18,7 @@ export function CodeBlock({ code, language, dark }: CodeBlockProps) {
 
   useEffect(() => {
     let cancelled = false;
-    codeToHtml(code, {
-      lang: language || 'text',
-      theme: dark ? 'github-dark' : 'github-light',
-    })
+    highlightCode(code, language, dark)
       .then((res) => {
         if (!cancelled) setHtml(res);
       })
@@ -44,15 +41,17 @@ export function CodeBlock({ code, language, dark }: CodeBlockProps) {
   }
 
   return (
-    <div className="my-4 overflow-hidden rounded-xl border border-slate-300/60 bg-slate-900/5 text-sm dark:border-slate-700">
-      <div className="flex items-center justify-between border-b border-slate-300/50 bg-slate-100/80 px-3 py-1.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
-        <span className="font-mono uppercase">{language || 'text'} · {lineCount} 行</span>
+    <div className="cr-border my-4 overflow-hidden rounded-xl border text-sm">
+      <div className="cr-sidebar cr-border flex items-center justify-between border-b px-3 py-1.5 text-xs">
+        <span className="cr-muted font-mono uppercase">
+          {language || 'text'} · {lineCount} 行
+        </span>
         <div className="flex items-center gap-1.5">
           {lineCount > COLLAPSE_THRESHOLD && (
             <button
               type="button"
               onClick={() => setCollapsed((v) => !v)}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-slate-200/70 dark:hover:bg-slate-700"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-slate-500/10"
             >
               {collapsed ? (
                 <>
@@ -68,11 +67,11 @@ export function CodeBlock({ code, language, dark }: CodeBlockProps) {
           <button
             type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-slate-200/70 dark:hover:bg-slate-700"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-slate-500/10"
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5 text-emerald-600" /> 已复制
+                <Check className="h-3.5 w-3.5 text-emerald-500" /> 已复制
               </>
             ) : (
               <>
@@ -90,7 +89,10 @@ export function CodeBlock({ code, language, dark }: CodeBlockProps) {
             dangerouslySetInnerHTML={{ __html: html }}
           />
         ) : (
-          <pre className="m-0 overflow-x-auto p-4 font-mono text-xs">
+          <pre
+            className="m-0 overflow-x-auto p-4 font-mono text-xs"
+            style={{ backgroundColor: dark ? '#0d1117' : '#f8fafc', color: dark ? '#e6edf3' : '#1f2937' }}
+          >
             <code>{code}</code>
           </pre>
         )}
