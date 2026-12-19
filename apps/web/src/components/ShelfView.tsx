@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Clock, LogOut, Pin, PinOff, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  BookOpen,
+  Clock,
+  LogOut,
+  Palette,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import {
   deleteArchive,
   listArchives,
@@ -8,31 +17,77 @@ import {
   type ArchiveListItem,
 } from '../lib/api';
 import { formatBytes, formatRemaining } from '../lib/paths';
+import {
+  ALL_THEMES,
+  THEME_LABELS,
+  THEME_SWATCHES,
+  type ReaderSettings,
+} from '../lib/theme';
 import { UploadPanel } from './UploadPanel';
+
+const SHELF_CACHE_PREFIX = 'cloud-reader:shelf-cache:v1:';
+
+function readShelfCache(tab: 'temp' | 'pinned'): ArchiveListItem[] | null {
+  try {
+    const raw = window.localStorage.getItem(SHELF_CACHE_PREFIX + tab);
+    if (!raw) return null;
+    return JSON.parse(raw) as ArchiveListItem[];
+  } catch {
+    return null;
+  }
+}
+
+function writeShelfCache(tab: 'temp' | 'pinned', items: ArchiveListItem[]): void {
+  try {
+    window.localStorage.setItem(SHELF_CACHE_PREFIX + tab, JSON.stringify(items));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface ShelfViewProps {
   userEmail: string | null;
+  settings: ReaderSettings;
+  onChangeSettings: (next: ReaderSettings) => void;
   onLogout: () => void;
   onOpenArchive: (id: string) => void;
 }
 
-export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps) {
+export function ShelfView({
+  userEmail,
+  settings,
+  onChangeSettings,
+  onLogout,
+  onOpenArchive,
+}: ShelfViewProps) {
   const [tab, setTab] = useState<'temp' | 'pinned'>('temp');
-  const [items, setItems] = useState<ArchiveListItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<ArchiveListItem[]>(() => readShelfCache('temp') || []);
+  const [loading, setLoading] = useState(() => readShelfCache('temp') === null);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (showSkeleton = false) => {
+    const cached = readShelfCache(tab);
+    if (cached && !showSkeleton) {
+      setItems(cached);
+      setLoading(false);
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await listArchives(tab);
-      setItems(res.items || []);
+      const next = res.items || [];
+      setItems(next);
+      writeShelfCache(tab, next);
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载书架失败');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, [tab]);
 
@@ -48,7 +103,7 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
       } else {
         await pinArchive(item.id);
       }
-      await load();
+      await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败');
     } finally {
@@ -61,7 +116,7 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
     setBusyId(item.id);
     try {
       await deleteArchive(item.id);
-      await load();
+      await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除失败');
     } finally {
@@ -70,21 +125,63 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
   }
 
   return (
-    <div className="safe-area-pad min-h-screen bg-slate-50">
-      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/90 backdrop-blur">
+    <div className="cr-surface safe-area-pad min-h-screen">
+      <header className="cr-header sticky top-0 z-20 border-b backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
-              <BookOpen className="h-4 w-4" />
+            <div className="cr-btn-primary flex h-9 w-9 items-center justify-center rounded-xl shadow-xs">
+              <BookOpen className="h-4.5 w-4.5" />
             </div>
-            <span className="text-base font-semibold text-slate-900">Cloud Reader</span>
+            <span className="text-base font-bold tracking-tight">Cloud Reader</span>
           </div>
-          <div className="flex items-center gap-3">
-            {userEmail && <span className="hidden text-xs text-slate-500 sm:inline">{userEmail}</span>}
+
+          <div className="relative flex items-center gap-2 sm:gap-3">
+            {userEmail && (
+              <span className="cr-muted hidden text-xs sm:inline">{userEmail}</span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setThemeMenuOpen((v) => !v)}
+              className="cr-btn-ghost inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold"
+              title="切换主题"
+            >
+              <Palette className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{THEME_LABELS[settings.theme].replace('（默认）', '')}</span>
+            </button>
+
+            {themeMenuOpen && (
+              <div className="cr-card cr-border absolute right-0 top-10 z-30 w-48 space-y-1 rounded-2xl border p-2 shadow-xl">
+                {ALL_THEMES.map((t) => {
+                  const sw = THEME_SWATCHES[t];
+                  const active = settings.theme === t;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => {
+                        onChangeSettings({ ...settings, theme: t });
+                        setThemeMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium transition ${
+                        active ? 'cr-badge-pin' : 'hover:bg-slate-500/10'
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 shrink-0 rounded-full"
+                        style={{ backgroundColor: sw.primary }}
+                      />
+                      <span className="truncate">{THEME_LABELS[t]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={onLogout}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600 hover:bg-slate-100"
+              className="cr-border inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs hover:bg-slate-500/10"
             >
               <LogOut className="h-3.5 w-3.5" />
               退出
@@ -93,7 +190,10 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
+      <main
+        className="mx-auto max-w-6xl px-4 py-6 sm:px-6"
+        onClick={() => themeMenuOpen && setThemeMenuOpen(false)}
+      >
         <UploadPanel
           onUploaded={(archiveId) => {
             setTab('temp');
@@ -102,12 +202,12 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
         />
 
         <div className="mb-4 flex items-center justify-between">
-          <div className="inline-flex rounded-xl bg-slate-200/80 p-1">
+          <div className="cr-sidebar cr-border inline-flex rounded-full border p-1">
             <button
               type="button"
               onClick={() => setTab('temp')}
-              className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
-                tab === 'temp' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                tab === 'temp' ? 'cr-btn-primary shadow-xs' : 'cr-muted'
               }`}
             >
               临时暂存
@@ -115,8 +215,8 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
             <button
               type="button"
               onClick={() => setTab('pinned')}
-              className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
-                tab === 'pinned' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                tab === 'pinned' ? 'cr-btn-primary shadow-xs' : 'cr-muted'
               }`}
             >
               永久收藏
@@ -124,16 +224,16 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
           </div>
           <button
             type="button"
-            onClick={() => void load()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+            onClick={() => void load(false)}
+            className="cr-card cr-border inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs hover:opacity-90"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
             刷新
           </button>
         </div>
 
         {error && (
-          <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+          <div className="mb-4 rounded-xl border border-rose-300/60 bg-rose-500/10 px-4 py-3 text-sm text-rose-500">
             {error}
           </div>
         )}
@@ -141,44 +241,42 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
         {loading ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {[1, 2, 3].map((i) => (
-              <div key={i} className="h-32 animate-pulse rounded-2xl bg-slate-200/70" />
+              <div key={i} className="cr-card h-32 animate-pulse rounded-2xl border opacity-70" />
             ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">
-            {tab === 'temp' ? '暂无临时文档包，拖入文件夹或 .zip 开始阅读吧。' : '暂无永久收藏的文档包。'}
+          <div className="cr-card cr-border cr-muted rounded-2xl border border-dashed p-12 text-center text-sm">
+            {tab === 'temp'
+              ? '暂无临时文档包，拖入文件夹或 .zip 开始阅读吧。'
+              : '暂无永久收藏的文档包。'}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {items.map((item) => (
               <div
                 key={item.id}
-                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-indigo-300 hover:shadow-sm"
+                className="cr-card cr-border flex flex-col justify-between rounded-2xl border p-4 shadow-xs transition hover:shadow-md"
               >
                 <button
                   type="button"
                   onClick={() => onOpenArchive(item.id)}
                   className="text-left"
                 >
-                  <h3 className="line-clamp-1 text-base font-semibold text-slate-900">
-                    {item.title}
-                  </h3>
-                  <p className="mt-1 line-clamp-1 text-xs text-slate-500">
+                  <h3 className="line-clamp-1 text-base font-bold">{item.title}</h3>
+                  <p className="cr-muted mt-1 line-clamp-1 text-xs">
                     入口：{item.entry_file}
                   </p>
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                  <div className="cr-muted mt-3 flex flex-wrap items-center gap-2 text-xs">
                     <span>{item.file_count} 个文件</span>
                     <span>·</span>
                     <span>{formatBytes(item.total_bytes)}</span>
                   </div>
                 </button>
 
-                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+                <div className="cr-border mt-4 flex items-center justify-between border-t pt-3">
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
-                      item.is_pinned
-                        ? 'bg-emerald-50 text-emerald-700'
-                        : 'bg-amber-50 text-amber-700'
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      item.is_pinned ? 'cr-badge-pin' : 'cr-badge-temp'
                     }`}
                   >
                     {item.is_pinned ? (
@@ -198,16 +296,20 @@ export function ShelfView({ userEmail, onLogout, onOpenArchive }: ShelfViewProps
                       disabled={busyId === item.id}
                       onClick={() => void handleTogglePin(item)}
                       title={item.is_pinned ? '取消永久保存' : '转为永久保存'}
-                      className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-40"
+                      className="cr-muted rounded-lg p-1.5 hover:bg-slate-500/10 disabled:opacity-40"
                     >
-                      {item.is_pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+                      {item.is_pinned ? (
+                        <PinOff className="h-4 w-4" />
+                      ) : (
+                        <Pin className="h-4 w-4" />
+                      )}
                     </button>
                     <button
                       type="button"
                       disabled={busyId === item.id}
                       onClick={() => void handleDelete(item)}
                       title="删除文档包"
-                      className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                      className="cr-muted rounded-lg p-1.5 hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-40"
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>

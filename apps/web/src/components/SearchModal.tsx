@@ -74,27 +74,27 @@ export function SearchModal({ open, files, loadedDocs, onSelectFile, onClose }: 
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+        className="cr-card cr-border w-full max-w-xl overflow-hidden rounded-2xl border shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2 border-b border-slate-200 px-4 py-3">
-          <Search className="h-4 w-4 text-slate-400" />
+        <div className="cr-border flex items-center gap-2 border-b px-4 py-3">
+          <Search className="cr-muted h-4 w-4" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索文件名或已加载文档内容..."
-            className="flex-1 text-sm outline-none"
+            className="flex-1 bg-transparent text-sm outline-none"
           />
-          <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-slate-100">
+          <button type="button" onClick={onClose} className="cr-muted rounded p-1 hover:bg-slate-500/10">
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <ul className="max-h-80 overflow-y-auto p-2">
           {results.length === 0 ? (
-            <li className="p-6 text-center text-xs text-slate-500">未找到匹配内容</li>
+            <li className="cr-muted p-6 text-center text-xs">未找到匹配内容</li>
           ) : (
             results.map((r) => (
               <li key={r.id}>
@@ -104,13 +104,13 @@ export function SearchModal({ open, files, loadedDocs, onSelectFile, onClose }: 
                     onSelectFile(r.id);
                     onClose();
                   }}
-                  className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-indigo-50"
+                  className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-slate-500/10"
                 >
-                  <FileText className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
+                  <FileText className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--cr-primary)' }} />
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-slate-800">{r.id}</div>
+                    <div className="truncate text-sm font-medium">{r.id}</div>
                     {r.snippet && (
-                      <div className="line-clamp-1 text-xs text-slate-500">{r.snippet}</div>
+                      <div className="cr-muted line-clamp-1 text-xs">{r.snippet}</div>
                     )}
                   </div>
                 </button>

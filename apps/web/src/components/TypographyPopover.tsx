@@ -1,8 +1,9 @@
 import {
+  ALL_THEMES,
   THEME_LABELS,
+  THEME_SWATCHES,
   type FontFamily,
   type ReaderSettings,
-  type ReaderTheme,
   type ReadingWidth,
 } from '../lib/theme';
 
@@ -11,7 +12,6 @@ interface TypographyPopoverProps {
   onChange: (next: ReaderSettings) => void;
 }
 
-const THEMES: ReaderTheme[] = ['light', 'sepia', 'dark', 'black'];
 const WIDTHS: Array<{ value: ReadingWidth; label: string }> = [
   { value: '60ch', label: '紧凑' },
   { value: '68ch', label: '标准' },
@@ -25,29 +25,42 @@ const FONTS: Array<{ value: FontFamily; label: string }> = [
 
 export function TypographyPopover({ settings, onChange }: TypographyPopoverProps) {
   return (
-    <div className="w-72 space-y-4 rounded-2xl border border-slate-300/60 bg-white p-4 text-xs text-slate-800 shadow-lg">
+    <div className="cr-card cr-border w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-xl">
       <div>
-        <div className="mb-1.5 font-semibold text-slate-600">阅读主题</div>
+        <div className="cr-muted mb-2 font-semibold">主题风格</div>
         <div className="grid grid-cols-2 gap-1.5">
-          {THEMES.map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => onChange({ ...settings, theme: t })}
-              className={`rounded-lg border px-2.5 py-1.5 font-medium transition ${
-                settings.theme === t
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              {THEME_LABELS[t]}
-            </button>
-          ))}
+          {ALL_THEMES.map((t) => {
+            const active = settings.theme === t;
+            const sw = THEME_SWATCHES[t];
+            return (
+              <button
+                key={t}
+                type="button"
+                onClick={() => onChange({ ...settings, theme: t })}
+                className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left font-medium transition ${
+                  active ? 'cr-badge-pin border-transparent' : 'cr-border hover:bg-slate-500/10'
+                }`}
+                style={active ? { borderColor: sw.primary } : undefined}
+              >
+                <span className="flex shrink-0 -space-x-1">
+                  <span
+                    className="h-3 w-3 rounded-full border border-black/10"
+                    style={{ backgroundColor: sw.primary }}
+                  />
+                  <span
+                    className="h-3 w-3 rounded-full border border-black/10"
+                    style={{ backgroundColor: sw.accent }}
+                  />
+                </span>
+                <span className="truncate">{THEME_LABELS[t]}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
       <div>
-        <div className="mb-1 flex justify-between font-semibold text-slate-600">
+        <div className="cr-muted mb-1 flex justify-between font-semibold">
           <span>字号</span>
           <span>{settings.fontSize}px</span>
         </div>
@@ -58,12 +71,13 @@ export function TypographyPopover({ settings, onChange }: TypographyPopoverProps
           step={1}
           value={settings.fontSize}
           onChange={(e) => onChange({ ...settings, fontSize: Number(e.target.value) })}
-          className="w-full accent-indigo-600"
+          className="w-full"
+          style={{ accentColor: THEME_SWATCHES[settings.theme].primary }}
         />
       </div>
 
       <div>
-        <div className="mb-1 flex justify-between font-semibold text-slate-600">
+        <div className="cr-muted mb-1 flex justify-between font-semibold">
           <span>行高</span>
           <span>{settings.lineHeight.toFixed(1)}</span>
         </div>
@@ -74,47 +88,50 @@ export function TypographyPopover({ settings, onChange }: TypographyPopoverProps
           step={0.1}
           value={settings.lineHeight}
           onChange={(e) => onChange({ ...settings, lineHeight: Number(e.target.value) })}
-          className="w-full accent-indigo-600"
+          className="w-full"
+          style={{ accentColor: THEME_SWATCHES[settings.theme].primary }}
         />
       </div>
 
       <div>
-        <div className="mb-1.5 font-semibold text-slate-600">版心宽度</div>
+        <div className="cr-muted mb-1.5 font-semibold">版心宽度</div>
         <div className="grid grid-cols-3 gap-1.5">
-          {WIDTHS.map((w) => (
-            <button
-              key={w.value}
-              type="button"
-              onClick={() => onChange({ ...settings, width: w.value })}
-              className={`rounded-lg border py-1 font-medium ${
-                settings.width === w.value
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              {w.label}
-            </button>
-          ))}
+          {WIDTHS.map((w) => {
+            const active = settings.width === w.value;
+            return (
+              <button
+                key={w.value}
+                type="button"
+                onClick={() => onChange({ ...settings, width: w.value })}
+                className={`rounded-lg border py-1 font-medium transition ${
+                  active ? 'cr-badge-pin border-transparent' : 'cr-border hover:bg-slate-500/10'
+                }`}
+              >
+                {w.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
       <div>
-        <div className="mb-1.5 font-semibold text-slate-600">字体</div>
+        <div className="cr-muted mb-1.5 font-semibold">字体</div>
         <div className="grid grid-cols-3 gap-1.5">
-          {FONTS.map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              onClick={() => onChange({ ...settings, fontFamily: f.value })}
-              className={`rounded-lg border py-1 font-medium ${
-                settings.fontFamily === f.value
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
+          {FONTS.map((f) => {
+            const active = settings.fontFamily === f.value;
+            return (
+              <button
+                key={f.value}
+                type="button"
+                onClick={() => onChange({ ...settings, fontFamily: f.value })}
+                className={`rounded-lg border py-1 font-medium transition ${
+                  active ? 'cr-badge-pin border-transparent' : 'cr-border hover:bg-slate-500/10'
+                }`}
+              >
+                {f.label}
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

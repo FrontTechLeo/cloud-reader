@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { completeArchive, initArchive } from './api';
 
 export interface LocalAsset {
@@ -95,6 +94,7 @@ async function prepareAsset(path: string, blob: Blob, fallbackMime = ''): Promis
 }
 
 async function extractZipFile(file: File): Promise<LocalAsset[]> {
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(file);
   const assets: LocalAsset[] = [];
   const entries = Object.values(zip.files);

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 const (
 	putURLExpiry     = 15 * time.Minute
 	getURLExpiry     = 2 * time.Hour
-	signConcurrency  = 10
+	getCacheTTL      = 90 * time.Minute
+	getCacheMaxItems = 2000
+	signConcurrency  = 25
 )
 
 type SignedUpload struct {
@@ -26,12 +29,22 @@ type SignedUpload struct {
 type URLSigner interface {
 	SignPutBatch(ctx context.Context, prefix string, files []ArchiveFile, maxFileBytes int64) ([]SignedUpload, error)
 	SignGetBatch(ctx context.Context, prefix string, paths []string) (map[string]string, error)
+	InvalidatePrefix(prefix string)
+}
+
+type cachedSignedURL struct {
+	url       string
+	expiresAt time.Time
 }
 
 type IAMBlobSigner struct {
 	bucket      string
 	signerEmail string
 	iamClient   *credentials.IamCredentialsClient
+
+	cacheMu sync.RWMutex
+	cache   map[string]cachedSignedURL
+	nowFn   func() time.Time
 }
 
 func NewIAMBlobSigner(bucket, signerEmail string, iamClient *credentials.IamCredentialsClient) *IAMBlobSigner {
@@ -39,7 +52,51 @@ func NewIAMBlobSigner(bucket, signerEmail string, iamClient *credentials.IamCred
 		bucket:      bucket,
 		signerEmail: signerEmail,
 		iamClient:   iamClient,
+		cache:       make(map[string]cachedSignedURL),
+		nowFn:       time.Now,
 	}
+}
+
+func (s *IAMBlobSigner) InvalidatePrefix(prefix string) {
+	s.cacheMu.Lock()
+	for k := range s.cache {
+		if strings.HasPrefix(k, prefix) {
+			delete(s.cache, k)
+		}
+	}
+	s.cacheMu.Unlock()
+}
+
+func (s *IAMBlobSigner) getCached(key string, now time.Time) (string, bool) {
+	s.cacheMu.RLock()
+	entry, ok := s.cache[key]
+	s.cacheMu.RUnlock()
+	if !ok || !entry.expiresAt.After(now) {
+		return "", false
+	}
+	return entry.url, true
+}
+
+func (s *IAMBlobSigner) putCached(entries map[string]string, now time.Time) {
+	if len(entries) == 0 {
+		return
+	}
+	exp := now.Add(getCacheTTL)
+	s.cacheMu.Lock()
+	if len(s.cache)+len(entries) > getCacheMaxItems {
+		for k, v := range s.cache {
+			if !v.expiresAt.After(now) {
+				delete(s.cache, k)
+			}
+		}
+		if len(s.cache)+len(entries) > getCacheMaxItems {
+			clear(s.cache)
+		}
+	}
+	for k, u := range entries {
+		s.cache[k] = cachedSignedURL{url: u, expiresAt: exp}
+	}
+	s.cacheMu.Unlock()
 }
 
 func (s *IAMBlobSigner) signBytes(ctx context.Context, b []byte) ([]byte, error) {
@@ -57,7 +114,7 @@ func (s *IAMBlobSigner) signBytes(ctx context.Context, b []byte) ([]byte, error)
 func (s *IAMBlobSigner) SignPutBatch(ctx context.Context, prefix string, files []ArchiveFile, maxFileBytes int64) ([]SignedUpload, error) {
 	results := make([]SignedUpload, len(files))
 	rangeHeader := fmt.Sprintf("0,%d", maxFileBytes)
-	expires := time.Now().Add(putURLExpiry)
+	expires := s.nowFn().Add(putURLExpiry)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -119,7 +176,22 @@ func (s *IAMBlobSigner) SignGetBatch(ctx context.Context, prefix string, paths [
 	if len(paths) == 0 {
 		return out, nil
 	}
-	expires := time.Now().Add(getURLExpiry)
+
+	now := s.nowFn()
+	var missing []string
+	for _, p := range paths {
+		if u, ok := s.getCached(prefix+p, now); ok {
+			out[p] = u
+		} else {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+
+	expires := now.Add(getURLExpiry)
+	fresh := make(map[string]string, len(missing))
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -130,7 +202,7 @@ func (s *IAMBlobSigner) SignGetBatch(ctx context.Context, prefix string, paths [
 	var errOnce sync.Once
 	var firstErr error
 
-	for _, p := range paths {
+	for _, p := range missing {
 		wg.Add(1)
 		go func(relPath string) {
 			defer wg.Done()
@@ -160,6 +232,7 @@ func (s *IAMBlobSigner) SignGetBatch(ctx context.Context, prefix string, paths [
 			}
 			mu.Lock()
 			out[relPath] = u
+			fresh[prefix+relPath] = u
 			mu.Unlock()
 		}(p)
 	}
@@ -167,5 +240,6 @@ func (s *IAMBlobSigner) SignGetBatch(ctx context.Context, prefix string, paths [
 	if firstErr != nil {
 		return nil, firstErr
 	}
+	s.putCached(fresh, now)
 	return out, nil
 }

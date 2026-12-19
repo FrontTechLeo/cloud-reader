@@ -2,6 +2,11 @@ import { getIdToken } from './firebase';
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(/\/+$/, '');
 
+export function prewarmApi(): void {
+  // Fire-and-forget wake-up so Cloud Run scales up while user browses cached shelf.
+  fetch(`${API_BASE}/health`, { method: 'GET', cache: 'no-store' }).catch(() => {});
+}
+
 export interface ArchiveFile {
   path: string;
   mime: string;
