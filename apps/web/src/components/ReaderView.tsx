@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, FileText, Menu, Pin, PinOff, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Menu,
+  Pin,
+  PinOff,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import remarkFrontmatter from 'remark-frontmatter';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
+import rehypeKatex from 'rehype-katex';
 import rehypeSlug from 'rehype-slug';
 import {
   getManifest,
@@ -15,6 +29,24 @@ import {
   type ManifestResponse,
 } from '../lib/api';
 import { formatRemaining, isExternalHref, resolveRelativePath } from '../lib/paths';
+import {
+  FONT_STACKS,
+  isDarkTheme,
+  loadReaderSettings,
+  saveReaderSettings,
+  type ReaderSettings,
+} from '../lib/theme';
+import {
+  parseFrontmatter,
+  readerSanitizeSchema,
+  remarkCallout,
+  remarkObsidianLinks,
+} from '../lib/markdownPlugins';
+import { CodeBlock } from './CodeBlock';
+import { MermaidBlock } from './MermaidBlock';
+import { ImageLightbox, type LightboxImage } from './ImageLightbox';
+import { TypographyPopover } from './TypographyPopover';
+import { SearchModal } from './SearchModal';
 
 interface ReaderViewProps {
   archiveId: string;
@@ -37,21 +69,45 @@ function extractHeadings(container: HTMLElement | null): HeadingItem[] {
   }));
 }
 
+function extractText(node: unknown): string {
+  if (typeof node === 'string') return node;
+  if (Array.isArray(node)) return node.map(extractText).join('');
+  if (node && typeof node === 'object' && 'props' in node) {
+    return extractText((node as { props?: { children?: unknown } }).props?.children);
+  }
+  return '';
+}
+
 export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   const [manifest, setManifest] = useState<ManifestResponse | null>(null);
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
+  const [docCache, setDocCache] = useState<Record<string, string>>({});
   const [currentFile, setCurrentFile] = useState<string>('');
   const [markdown, setMarkdown] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [docLoading, setDocLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [fmExpanded, setFmExpanded] = useState(false);
+  const [settings, setSettings] = useState<ReaderSettings>(() => loadReaderSettings());
   const [headings, setHeadings] = useState<HeadingItem[]>([]);
+  const [activeHeading, setActiveHeading] = useState<string>('');
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const [docImages, setDocImages] = useState<LightboxImage[]>([]);
+
   const articleRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const progressTimerRef = useRef<number | null>(null);
   const assetUrlsRef = useRef<Record<string, string>>({});
   const attemptedSignRef = useRef<Set<string>>(new Set());
+
+  const dark = isDarkTheme(settings.theme);
+
+  useEffect(() => {
+    saveReaderSettings(settings);
+  }, [settings]);
 
   useEffect(() => {
     assetUrlsRef.current = assetUrls;
@@ -63,6 +119,18 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
         window.clearTimeout(progressTimerRef.current);
       }
     };
+  }, []);
+
+  // Global Cmd/Ctrl + K shortcut for in-archive search.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   const loadManifest = useCallback(async () => {
@@ -119,6 +187,8 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
         const text = await res.text();
         if (!cancelled) {
           setMarkdown(text);
+          setDocCache((prev) => ({ ...prev, [currentFile]: text }));
+          setFmExpanded(false);
           if (scrollRef.current) scrollRef.current.scrollTop = 0;
         }
       } catch (err) {
@@ -132,14 +202,25 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
     };
   }, [manifest, currentFile, ensureSignedUrl]);
 
+  const parsed = useMemo(() => parseFrontmatter(markdown), [markdown]);
+
   useEffect(() => {
     const id = window.requestAnimationFrame(() => {
-      setHeadings(extractHeadings(articleRef.current));
+      const hs = extractHeadings(articleRef.current);
+      setHeadings(hs);
+      setActiveHeading(hs[0]?.id || '');
+      const imgs = articleRef.current
+        ? Array.from(articleRef.current.querySelectorAll('img')).map((img) => ({
+            src: img.currentSrc || img.src,
+            alt: img.alt || '',
+          }))
+        : [];
+      setDocImages(imgs);
     });
     return () => window.cancelAnimationFrame(id);
-  }, [markdown]);
+  }, [parsed.body, assetUrls]);
 
-  // Batch-sign relative images when manifest had >150 files (asset_urls wasn't fully pre-signed).
+  // Batch-sign relative images when manifest had >150 files.
   useEffect(() => {
     if (!manifest) return;
     const missing = manifest.archive.files
@@ -176,7 +257,24 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
     [manifest],
   );
 
+  function detectActiveHeading(): string {
+    if (!articleRef.current || !scrollRef.current) return '';
+    const containerTop = scrollRef.current.getBoundingClientRect().top + 96;
+    const nodes = articleRef.current.querySelectorAll('h1[id], h2[id], h3[id]');
+    let current = '';
+    for (const el of nodes) {
+      if (el.getBoundingClientRect().top <= containerTop) {
+        current = el.id;
+      } else {
+        break;
+      }
+    }
+    return current;
+  }
+
   function handleScroll() {
+    const detected = detectActiveHeading();
+    if (detected) setActiveHeading(detected);
     if (!scrollRef.current || !currentFile) return;
     if (progressTimerRef.current !== null) return;
     progressTimerRef.current = window.setTimeout(() => {
@@ -185,7 +283,8 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
       if (!el) return;
       const maxScroll = el.scrollHeight - el.clientHeight;
       const ratio = maxScroll > 0 ? el.scrollTop / maxScroll : 0;
-      void saveProgress(archiveId, currentFile, '', ratio).catch(() => {});
+      const headingId = detectActiveHeading();
+      void saveProgress(archiveId, currentFile, headingId, ratio).catch(() => {});
     }, 2000);
   }
 
@@ -205,7 +304,7 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+      <div className={`theme-${settings.theme} cr-surface flex min-h-screen items-center justify-center text-sm`}>
         正在加载文档包...
       </div>
     );
@@ -213,7 +312,7 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
 
   if (!manifest) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 p-4">
+      <div className={`theme-${settings.theme} cr-surface flex min-h-screen flex-col items-center justify-center gap-4 p-4`}>
         <p className="text-sm text-rose-600">{error || '无法打开文档包'}</p>
         <button
           type="button"
@@ -227,13 +326,13 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   }
 
   return (
-    <div className="safe-area-pad flex h-screen flex-col bg-white">
-      <header className="flex h-13 shrink-0 items-center justify-between border-b border-slate-200 px-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2">
+    <div className={`theme-${settings.theme} cr-surface safe-area-pad flex h-screen flex-col ${dark ? 'dark' : ''}`}>
+      <header className="cr-border flex h-13 shrink-0 items-center justify-between border-b px-3 sm:px-4">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={onBack}
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+            className="rounded-lg p-1.5 opacity-80 hover:bg-slate-500/10 hover:opacity-100"
             title="返回书架"
           >
             <ArrowLeft className="h-5 w-5" />
@@ -241,21 +340,43 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
-            className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 lg:hidden"
+            className="rounded-lg p-1.5 opacity-80 hover:bg-slate-500/10 lg:hidden"
             title="目录"
           >
             <Menu className="h-5 w-5" />
           </button>
-          <h1 className="truncate text-sm font-semibold text-slate-900">
-            {manifest.archive.title}
-          </h1>
-          <span className="hidden truncate text-xs text-slate-400 sm:inline">
-            / {currentFile}
-          </span>
+          <h1 className="truncate text-sm font-semibold">{manifest.archive.title}</h1>
+          <span className="hidden truncate text-xs opacity-50 sm:inline">/ {currentFile}</span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden text-xs text-slate-500 md:inline">
+        <div className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-400/30 px-2 py-1.5 text-xs hover:bg-slate-500/10"
+            title="包内搜索 (Ctrl/Cmd + K)"
+          >
+            <Search className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">搜索</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-400/30 px-2 py-1.5 text-xs hover:bg-slate-500/10"
+            title="主题与排版"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">排版</span>
+          </button>
+
+          {settingsOpen && (
+            <div className="absolute right-0 top-10 z-40">
+              <TypographyPopover settings={settings} onChange={setSettings} />
+            </div>
+          )}
+
+          <span className="hidden text-xs opacity-60 md:inline">
             {manifest.archive.is_pinned ? '永久保存' : formatRemaining(manifest.archive.remaining_seconds)}
           </span>
           <button
@@ -263,17 +384,17 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
             onClick={() => void togglePin()}
             className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ${
               manifest.archive.is_pinned
-                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                : 'border border-slate-200 text-slate-700 hover:bg-slate-50'
+                ? 'bg-emerald-500/15 text-emerald-600'
+                : 'border border-slate-400/30 hover:bg-slate-500/10'
             }`}
           >
             {manifest.archive.is_pinned ? (
               <>
-                <PinOff className="h-3.5 w-3.5" /> 取消收藏
+                <PinOff className="h-3.5 w-3.5" /> <span className="hidden sm:inline">取消收藏</span>
               </>
             ) : (
               <>
-                <Pin className="h-3.5 w-3.5" /> 转永久
+                <Pin className="h-3.5 w-3.5" /> <span className="hidden sm:inline">转永久</span>
               </>
             )}
           </button>
@@ -281,26 +402,25 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
       </header>
 
       <div className="relative flex min-h-0 flex-1">
-        {/* File Tree Drawer (mobile/tablet portrait) & Persistent Sidebar (tablet landscape / desktop) */}
         {sidebarOpen && (
           <div
-            className="fixed inset-0 z-20 bg-black/30 lg:hidden"
+            className="fixed inset-0 z-20 bg-black/40 lg:hidden"
             onClick={() => setSidebarOpen(false)}
           />
         )}
         <aside
           className={`${
             sidebarOpen ? 'fixed inset-y-0 left-0 z-30 flex' : 'hidden'
-          } w-72 shrink-0 flex-col border-r border-slate-200 bg-slate-50 lg:static lg:flex`}
+          } cr-sidebar w-72 shrink-0 flex-col border-r lg:static lg:flex`}
         >
-          <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5 lg:py-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <div className="cr-border flex items-center justify-between border-b px-3 py-2.5 lg:py-2">
+            <span className="text-xs font-semibold uppercase tracking-wide opacity-60">
               文档目录 ({mdFiles.length})
             </span>
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
-              className="rounded p-1 text-slate-500 hover:bg-slate-200 lg:hidden"
+              className="rounded p-1 opacity-70 hover:bg-slate-500/10 lg:hidden"
             >
               <X className="h-4 w-4" />
             </button>
@@ -318,8 +438,8 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
                   }}
                   className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
                     active
-                      ? 'bg-indigo-100 font-medium text-indigo-800'
-                      : 'text-slate-700 hover:bg-slate-200/70'
+                      ? 'bg-indigo-500/15 font-medium text-indigo-500'
+                      : 'opacity-80 hover:bg-slate-500/10 hover:opacity-100'
                   }`}
                 >
                   <FileText className="h-3.5 w-3.5 shrink-0" />
@@ -330,29 +450,82 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
           </nav>
         </aside>
 
-        {/* Main Reading Pane */}
         <main
           ref={scrollRef}
           onScroll={handleScroll}
+          onClick={() => settingsOpen && setSettingsOpen(false)}
           className="min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8 lg:px-12"
         >
           {error && (
-            <div className="mx-auto mb-4 max-w-[72ch] rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-700">
+            <div className="mx-auto mb-4 rounded-lg bg-rose-500/10 px-4 py-3 text-sm text-rose-600" style={{ maxWidth: settings.width }}>
               {error}
             </div>
           )}
+
           {docLoading ? (
-            <div className="mx-auto max-w-[72ch] space-y-3">
-              <div className="h-8 w-2/3 animate-pulse rounded bg-slate-200" />
-              <div className="h-4 w-full animate-pulse rounded bg-slate-100" />
-              <div className="h-4 w-5/6 animate-pulse rounded bg-slate-100" />
+            <div className="mx-auto space-y-3" style={{ maxWidth: settings.width }}>
+              <div className="h-8 w-2/3 animate-pulse rounded bg-slate-400/20" />
+              <div className="h-4 w-full animate-pulse rounded bg-slate-400/15" />
+              <div className="h-4 w-5/6 animate-pulse rounded bg-slate-400/15" />
             </div>
           ) : (
-            <article ref={articleRef} className="md-prose mx-auto max-w-[72ch] pb-24">
+            <article
+              ref={articleRef}
+              className="md-prose mx-auto pb-24"
+              style={{
+                maxWidth: settings.width,
+                fontSize: `${settings.fontSize}px`,
+                lineHeight: settings.lineHeight,
+                fontFamily: FONT_STACKS[settings.fontFamily],
+              }}
+            >
+              {parsed.data && (
+                <div className="cr-border mb-6 rounded-xl border bg-slate-500/5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setFmExpanded((v) => !v)}
+                    className="flex w-full items-center gap-1.5 px-3 py-2 font-medium opacity-75 hover:opacity-100"
+                  >
+                    {fmExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    文档元信息（Frontmatter）
+                  </button>
+                  {fmExpanded && (
+                    <dl className="cr-border grid grid-cols-1 gap-2 border-t px-3 py-2.5 sm:grid-cols-2">
+                      {Object.entries(parsed.data).map(([k, v]) => (
+                        <div key={k}>
+                          <dt className="font-semibold opacity-60">{k}</dt>
+                          <dd className="break-all opacity-90">
+                            {Array.isArray(v) ? v.join(', ') : String(v)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
+                </div>
+              )}
+
               <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[rehypeRaw, rehypeSanitize, rehypeSlug]}
+                remarkPlugins={[remarkFrontmatter, remarkGfm, remarkMath, remarkCallout, remarkObsidianLinks]}
+                rehypePlugins={[rehypeRaw, [rehypeSanitize, readerSanitizeSchema], rehypeKatex, rehypeSlug]}
                 components={{
+                  pre: ({ children }) => <>{children}</>,
+                  code: ({ className, children, ...rest }) => {
+                    const match = /language-([^\s]+)/.exec(className || '');
+                    const raw = extractText(children).replace(/\n$/, '');
+                    const isBlock = Boolean(match) || raw.includes('\n');
+                    if (isBlock) {
+                      const lang = (match?.[1] || '').toLowerCase();
+                      if (lang === 'mermaid') {
+                        return <MermaidBlock chart={raw} dark={dark} />;
+                      }
+                      return <CodeBlock code={raw} language={lang} dark={dark} />;
+                    }
+                    return (
+                      <code {...rest} className={className}>
+                        {children}
+                      </code>
+                    );
+                  },
                   img: ({ src, alt, ...rest }) => {
                     let resolvedSrc = src || '';
                     if (src && !isExternalHref(src)) {
@@ -361,7 +534,18 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
                         resolvedSrc = assetUrls[rel];
                       }
                     }
-                    return <img {...rest} src={resolvedSrc} alt={alt || ''} loading="lazy" />;
+                    return (
+                      <img
+                        {...rest}
+                        src={resolvedSrc}
+                        alt={alt || ''}
+                        loading="lazy"
+                        onClick={() => {
+                          const idx = docImages.findIndex((i) => i.src === resolvedSrc);
+                          setLightboxIdx(idx >= 0 ? idx : 0);
+                        }}
+                      />
+                    );
                   },
                   a: ({ href, children, ...rest }) => {
                     if (href && !isExternalHref(href)) {
@@ -389,16 +573,15 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
                   },
                 }}
               >
-                {markdown}
+                {parsed.body}
               </ReactMarkdown>
             </article>
           )}
         </main>
 
-        {/* Right TOC Outline (tablet landscape wide / desktop) */}
         {headings.length > 0 && (
-          <aside className="hidden w-60 shrink-0 overflow-y-auto border-l border-slate-200 bg-slate-50/50 p-4 xl:block">
-            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <aside className="cr-sidebar hidden w-60 shrink-0 overflow-y-auto border-l p-4 xl:block">
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide opacity-60">
               本页大纲
             </div>
             <ul className="space-y-1.5 text-xs">
@@ -409,7 +592,11 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
                 >
                   <a
                     href={`#${h.id}`}
-                    className="block truncate text-slate-600 hover:text-indigo-600"
+                    className={`block truncate transition ${
+                      activeHeading === h.id
+                        ? 'font-semibold text-indigo-500'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
                   >
                     {h.text}
                   </a>
@@ -419,6 +606,23 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
           </aside>
         )}
       </div>
+
+      {lightboxIdx !== null && docImages.length > 0 && (
+        <ImageLightbox
+          images={docImages}
+          index={lightboxIdx}
+          onChangeIndex={setLightboxIdx}
+          onClose={() => setLightboxIdx(null)}
+        />
+      )}
+
+      <SearchModal
+        open={searchOpen}
+        files={mdFiles.map((f) => f.path)}
+        loadedDocs={docCache}
+        onSelectFile={(path) => setCurrentFile(path)}
+        onClose={() => setSearchOpen(false)}
+      />
     </div>
   );
 }

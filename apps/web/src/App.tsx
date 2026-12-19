@@ -8,7 +8,10 @@ import { ReaderView } from './components/ReaderView';
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [activeArchiveId, setActiveArchiveId] = useState<string | null>(null);
+  const [activeArchiveId, setActiveArchiveId] = useState<string | null>(() => {
+    const param = new URLSearchParams(window.location.search).get('archive');
+    return param || null;
+  });
 
   useEffect(() => {
     return subscribeAuth((u) => {

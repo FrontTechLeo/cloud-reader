@@ -44,6 +44,10 @@ func (s *Server) Router() http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	// Cloud Run reserves /healthz on *.a.run.app at the Google Frontend layer.
+	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(AuthMiddleware(s.verifier, s.cfg.AllowedUIDs))
