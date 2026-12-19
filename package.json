@@ -1,0 +1,10 @@
+{
+  "name": "cloud-reader",
+  "private": true,
+  "packageManager": "pnpm@11.7.0",
+  "scripts": {
+    "dev:web": "pnpm --filter @cloud-reader/web dev",
+    "build:web": "pnpm --filter @cloud-reader/web build",
+    "lint:web": "pnpm --filter @cloud-reader/web lint"
+  }
+}

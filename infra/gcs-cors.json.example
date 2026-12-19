@@ -1,0 +1,18 @@
+[
+  {
+    "origin": [
+      "https://YOUR_DOMAIN",
+      "https://YOUR_PROJECT_ID.web.app",
+      "https://YOUR_PROJECT_ID.firebaseapp.com",
+      "https://localhost",
+      "http://localhost:5173"
+    ],
+    "method": ["GET", "PUT", "HEAD", "OPTIONS"],
+    "responseHeader": [
+      "Content-Type",
+      "ETag",
+      "x-goog-content-length-range"
+    ],
+    "maxAgeSeconds": 3600
+  }
+]

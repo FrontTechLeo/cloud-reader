@@ -1,0 +1,11 @@
+{
+  "name": "@cloud-reader/web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "echo \"Web scaffold ready for Phase 1 Vite/React setup\"",
+    "build": "node -e \"const fs=require('fs'); fs.mkdirSync('dist',{recursive:true}); fs.copyFileSync('index.html','dist/index.html');\"",
+    "lint": "echo \"No lint rules yet\""
+  }
+}

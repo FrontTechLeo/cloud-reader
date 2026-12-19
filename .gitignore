@@ -1,0 +1,50 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Secrets & credentials (NEVER commit)
+.env
+.env.*
+!.env.example
+*-sa-key.json
+*service-account*.json
+*.pem
+*.p12
+*.key
+credentials*.json
+application_default_credentials.json
+
+# Instance-specific infra files (use *.example templates)
+infra/firebase.json
+infra/gcs-cors.json
+infra/.firebaserc
+.firebaserc
+firebase.json
+.firebase/
+
+# Android / Capacitor signing & local files
+*.jks
+*.keystore
+key.properties
+local.properties
+google-services.json
+GoogleService-Info.plist
+apps/web/android/app/google-services.json
+apps/web/android/app/build/
+apps/web/android/.gradle/
+
+# Go binaries
+bin/
+*.exe
+*.out
+dist-cli/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

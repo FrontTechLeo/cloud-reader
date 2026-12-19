@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Parameterized self-hosting bootstrap script (IAM SignBlob — zero static SA keys).
+# Usage:
+#   PROJECT_ID=my-proj PROJECT_NUMBER=123456789 REGION=us-west1 \
+#   BUCKET=my-bucket GH_REPO=owner/cloud-reader ./infra/setup-gcp.sh.example
+
+: "${PROJECT_ID:?Set PROJECT_ID}"
+: "${PROJECT_NUMBER:?Set PROJECT_NUMBER}"
+: "${REGION:=us-west1}"
+: "${BUCKET:?Set BUCKET}"
+: "${GH_REPO:?Set GH_REPO}"
+: "${AR_REPO:=cloud-reader}"
+
+gcloud services enable \
+  run.googleapis.com \
+  artifactregistry.googleapis.com \
+  storage.googleapis.com \
+  firestore.googleapis.com \
+  firebase.googleapis.com \
+  firebasehosting.googleapis.com \
+  identitytoolkit.googleapis.com \
+  iam.googleapis.com \
+  iamcredentials.googleapis.com \
+  cloudbuild.googleapis.com \
+  --project="$PROJECT_ID"
+
+gcloud firestore databases create \
+  --project="$PROJECT_ID" --location="$REGION" \
+  --type=firestore-native --edition=standard
+
+gcloud firestore fields ttls update expires_at \
+  --collection-group=archives --enable-ttl --project="$PROJECT_ID"
+gcloud firestore fields ttls update expires_at \
+  --collection-group=reading_progress --enable-ttl --project="$PROJECT_ID"
+
+gcloud storage buckets create "gs://${BUCKET}" \
+  --project="$PROJECT_ID" --location="$REGION" \
+  --default-storage-class=STANDARD \
+  --uniform-bucket-level-access --public-access-prevention
+
+gcloud storage buckets update "gs://${BUCKET}" \
+  --lifecycle-file=infra/gcs-lifecycle.json --project="$PROJECT_ID"
+
+echo "Next: copy infra/gcs-cors.json.example -> infra/gcs-cors.json, edit origins, and apply with:"
+echo "  gcloud storage buckets update gs://${BUCKET} --cors-file=infra/gcs-cors.json --project=${PROJECT_ID}"
