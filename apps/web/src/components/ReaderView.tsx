@@ -3,7 +3,9 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
+  Download,
   FileText,
+  HardDrive,
   Menu,
   Pin,
   PinOff,
@@ -47,6 +49,11 @@ import { MermaidBlock } from './MermaidBlock';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { TypographyPopover } from './TypographyPopover';
 import { SearchModal } from './SearchModal';
+import {
+  cacheArchiveOffline,
+  getOfflineArchive,
+  removeOfflineArchive,
+} from '../lib/offlineCache';
 
 interface ReaderViewProps {
   archiveId: string;
@@ -96,6 +103,11 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   const [activeHeading, setActiveHeading] = useState<string>('');
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [docImages, setDocImages] = useState<LightboxImage[]>([]);
+  const [isOffline, setIsOffline] = useState(false);
+  const [offlineCaching, setOfflineCaching] = useState(false);
+  const [offlineProgress, setOfflineProgress] = useState('');
+  const offlineTextsRef = useRef<Record<string, string>>({});
+  const objectUrlsRef = useRef<string[]>([]);
 
   const articleRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -118,6 +130,8 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
       if (progressTimerRef.current !== null) {
         window.clearTimeout(progressTimerRef.current);
       }
+      objectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+      objectUrlsRef.current = [];
     };
   }, []);
 
@@ -137,6 +151,11 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
     setLoading(true);
     setError(null);
     try {
+      const cached = await getOfflineArchive(archiveId);
+      setIsOffline(Boolean(cached));
+      if (cached) {
+        offlineTextsRef.current = cached.texts;
+      }
       const data = await getManifest(archiveId);
       setManifest(data);
       assetUrlsRef.current = data.asset_urls || {};
@@ -145,7 +164,25 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
       const initial = data.progress?.current_file || data.archive.entry_file;
       setCurrentFile(initial);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载文档包失败');
+      const cached = await getOfflineArchive(archiveId);
+      if (cached) {
+        setIsOffline(true);
+        offlineTextsRef.current = cached.texts;
+        setDocCache(cached.texts);
+        const blobUrls: Record<string, string> = {};
+        for (const [k, b] of Object.entries(cached.blobs)) {
+          const u = URL.createObjectURL(b);
+          objectUrlsRef.current.push(u);
+          blobUrls[k] = u;
+        }
+        assetUrlsRef.current = blobUrls;
+        setAssetUrls(blobUrls);
+        setManifest(cached.manifest);
+        setCurrentFile(cached.manifest.progress?.current_file || cached.manifest.archive.entry_file);
+        setError('当前处于离线模式，正在使用本地缓存阅读');
+      } else {
+        setError(err instanceof Error ? err.message : '加载文档包失败');
+      }
     } finally {
       setLoading(false);
     }
@@ -180,6 +217,14 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
     setError(null);
     (async () => {
       try {
+        if (offlineTextsRef.current[currentFile] && !navigator.onLine) {
+          if (!cancelled) {
+            setMarkdown(offlineTextsRef.current[currentFile]);
+            setFmExpanded(false);
+            if (scrollRef.current) scrollRef.current.scrollTop = 0;
+          }
+          return;
+        }
         const url = await ensureSignedUrl(currentFile);
         if (!url) throw new Error(`未找到文件签名地址：${currentFile}`);
         const res = await fetch(url);
@@ -192,7 +237,14 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
           if (scrollRef.current) scrollRef.current.scrollTop = 0;
         }
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : '读取文档失败');
+        if (!cancelled) {
+          if (offlineTextsRef.current[currentFile]) {
+            setMarkdown(offlineTextsRef.current[currentFile]);
+            setError('网络不可用，已切换至离线缓存内容');
+          } else {
+            setError(err instanceof Error ? err.message : '读取文档失败');
+          }
+        }
       } finally {
         if (!cancelled) setDocLoading(false);
       }
@@ -288,6 +340,31 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
     }, 2000);
   }
 
+  async function handleToggleOffline() {
+    if (!manifest || offlineCaching) return;
+    if (isOffline) {
+      await removeOfflineArchive(archiveId);
+      offlineTextsRef.current = {};
+      setIsOffline(false);
+      return;
+    }
+    setOfflineCaching(true);
+    setOfflineProgress('准备中...');
+    try {
+      const record = await cacheArchiveOffline(manifest, ensureSignedUrl, (done, total) => {
+        setOfflineProgress(`${done}/${total}`);
+      });
+      offlineTextsRef.current = record.texts;
+      setDocCache((prev) => ({ ...prev, ...record.texts }));
+      setIsOffline(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '离线缓存失败');
+    } finally {
+      setOfflineCaching(false);
+      setOfflineProgress('');
+    }
+  }
+
   async function togglePin() {
     if (!manifest) return;
     try {
@@ -379,6 +456,23 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
           <span className="hidden text-xs opacity-60 md:inline">
             {manifest.archive.is_pinned ? '永久保存' : formatRemaining(manifest.archive.remaining_seconds)}
           </span>
+          <button
+            type="button"
+            onClick={() => void handleToggleOffline()}
+            disabled={offlineCaching}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs ${
+              isOffline
+                ? 'bg-sky-500/15 text-sky-600'
+                : 'border border-slate-400/30 hover:bg-slate-500/10'
+            } disabled:opacity-50`}
+            title={isOffline ? '点击清除离线缓存' : '一键缓存整包用于离线阅读'}
+          >
+            {isOffline ? <HardDrive className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">
+              {offlineCaching ? offlineProgress : isOffline ? '已离线' : '离线'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => void togglePin()}
