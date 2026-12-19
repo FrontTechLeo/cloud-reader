@@ -232,17 +232,12 @@ func (s *FirestoreStore) SetPinnedState(ctx context.Context, uid, id, newPrefix 
 }
 
 func (s *FirestoreStore) DeleteArchive(ctx context.Context, uid, id string) error {
-	bw := s.client.BulkWriter(ctx)
-	_, err := bw.Delete(s.archiveDoc(id))
-	if err != nil {
-		return err
-	}
-	_, err = bw.Delete(s.progressDoc(uid, id))
-	if err != nil {
-		return err
-	}
-	bw.End()
-	return nil
+	return s.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		if err := tx.Delete(s.archiveDoc(id)); err != nil {
+			return err
+		}
+		return tx.Delete(s.progressDoc(uid, id))
+	})
 }
 
 func (s *FirestoreStore) GetProgress(ctx context.Context, uid, archiveID string) (*ReadingProgress, error) {

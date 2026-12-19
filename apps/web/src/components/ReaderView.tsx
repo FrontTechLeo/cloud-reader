@@ -50,6 +50,20 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   const articleRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const progressTimerRef = useRef<number | null>(null);
+  const assetUrlsRef = useRef<Record<string, string>>({});
+  const attemptedSignRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    assetUrlsRef.current = assetUrls;
+  }, [assetUrls]);
+
+  useEffect(() => {
+    return () => {
+      if (progressTimerRef.current !== null) {
+        window.clearTimeout(progressTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadManifest = useCallback(async () => {
     setLoading(true);
@@ -57,6 +71,8 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
     try {
       const data = await getManifest(archiveId);
       setManifest(data);
+      assetUrlsRef.current = data.asset_urls || {};
+      attemptedSignRef.current = new Set(Object.keys(data.asset_urls || {}));
       setAssetUrls(data.asset_urls || {});
       const initial = data.progress?.current_file || data.archive.entry_file;
       setCurrentFile(initial);
@@ -73,16 +89,20 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
 
   const ensureSignedUrl = useCallback(
     async (relPath: string): Promise<string | null> => {
-      if (assetUrls[relPath]) return assetUrls[relPath];
+      if (assetUrlsRef.current[relPath]) return assetUrlsRef.current[relPath];
       const res = await signAssets(archiveId, [relPath]);
       const url = res.asset_urls[relPath];
       if (url) {
-        setAssetUrls((prev) => ({ ...prev, ...res.asset_urls }));
+        setAssetUrls((prev) => {
+          const next = { ...prev, ...res.asset_urls };
+          assetUrlsRef.current = next;
+          return next;
+        });
         return url;
       }
       return null;
     },
-    [archiveId, assetUrls],
+    [archiveId],
   );
 
   useEffect(() => {
@@ -123,24 +143,29 @@ export function ReaderView({ archiveId, onBack }: ReaderViewProps) {
   useEffect(() => {
     if (!manifest) return;
     const missing = manifest.archive.files
-      .filter((f) => !f.is_md && !assetUrls[f.path])
+      .filter((f) => !f.is_md && !assetUrlsRef.current[f.path] && !attemptedSignRef.current.has(f.path))
       .slice(0, 100)
       .map((f) => f.path);
     if (missing.length === 0) return;
+    missing.forEach((p) => attemptedSignRef.current.add(p));
     let cancelled = false;
     signAssets(archiveId, missing)
       .then((res) => {
         if (!cancelled && res.asset_urls) {
-          setAssetUrls((prev) => ({ ...prev, ...res.asset_urls }));
+          setAssetUrls((prev) => {
+            const next = { ...prev, ...res.asset_urls };
+            assetUrlsRef.current = next;
+            return next;
+          });
         }
       })
       .catch(() => {
-        // leave missing URLs unresolved for retry on click/load
+        // leave missing URLs unresolved without looping
       });
     return () => {
       cancelled = true;
     };
-  }, [manifest, archiveId, assetUrls]);
+  }, [manifest, archiveId]);
 
   const mdFiles = useMemo<ArchiveFile[]>(
     () => (manifest?.archive.files || []).filter((f) => f.is_md),
