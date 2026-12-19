@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "katex/dist/katex.min.css";
 
 :root {
   color-scheme: light dark;
@@ -11,9 +12,68 @@
   padding-left: env(safe-area-inset-left);
 }
 
+/* Four tuned reading themes */
+.theme-light {
+  --cr-bg: #ffffff;
+  --cr-sidebar: #f8fafc;
+  --cr-fg: #1e293b;
+  --cr-muted: #64748b;
+  --cr-border: #e2e8f0;
+  --cr-quote-bg: #f1f5f9;
+  --cr-code-bg: #e2e8f0;
+  --cr-link: #4f46e5;
+}
+
+.theme-sepia {
+  --cr-bg: #f6efe2;
+  --cr-sidebar: #efe5d3;
+  --cr-fg: #3b2f2f;
+  --cr-muted: #7a6652;
+  --cr-border: #dfd1b8;
+  --cr-quote-bg: #ebe0cc;
+  --cr-code-bg: #e6d9c3;
+  --cr-link: #8c4a27;
+}
+
+.theme-dark {
+  --cr-bg: #1e222a;
+  --cr-sidebar: #181b22;
+  --cr-fg: #dce3ec;
+  --cr-muted: #8b95a7;
+  --cr-border: #2e3440;
+  --cr-quote-bg: #262b36;
+  --cr-code-bg: #2f3542;
+  --cr-link: #818cf8;
+}
+
+.theme-black {
+  --cr-bg: #000000;
+  --cr-sidebar: #0a0a0c;
+  --cr-fg: #d4d4d8;
+  --cr-muted: #71717a;
+  --cr-border: #27272a;
+  --cr-quote-bg: #121215;
+  --cr-code-bg: #1c1c21;
+  --cr-link: #93c5fd;
+}
+
+.cr-surface {
+  background: var(--cr-bg);
+  color: var(--cr-fg);
+}
+
+.cr-sidebar {
+  background: var(--cr-sidebar);
+  border-color: var(--cr-border);
+}
+
+.cr-border {
+  border-color: var(--cr-border);
+}
+
 .md-prose {
-  line-height: 1.75;
   overflow-wrap: break-word;
+  text-spacing-ideograph: auto;
 }
 
 .md-prose h1,
@@ -27,43 +87,45 @@
   scroll-margin-top: 4.5rem;
 }
 
-.md-prose h1 { font-size: 1.875rem; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.35em; }
-.md-prose h2 { font-size: 1.45rem; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25em; }
-.md-prose h3 { font-size: 1.2rem; }
+.md-prose h1 { font-size: 1.85em; border-bottom: 1px solid var(--cr-border); padding-bottom: 0.35em; }
+.md-prose h2 { font-size: 1.45em; border-bottom: 1px solid var(--cr-border); padding-bottom: 0.25em; }
+.md-prose h3 { font-size: 1.2em; }
 .md-prose p { margin: 0.85em 0; }
 .md-prose ul, .md-prose ol { margin: 0.75em 0; padding-left: 1.5em; }
 .md-prose ul { list-style: disc; }
 .md-prose ol { list-style: decimal; }
 .md-prose li { margin: 0.25em 0; }
+
 .md-prose blockquote {
-  border-left: 3px solid #6366f1;
-  background: #f1f5f9;
-  padding: 0.6em 1em;
+  border-left: 3px solid var(--cr-link);
+  background: var(--cr-quote-bg);
+  padding: 0.65em 1em;
   margin: 1em 0;
-  color: #334155;
-  border-radius: 0 0.375rem 0.375rem 0;
+  border-radius: 0 0.5rem 0.5rem 0;
 }
-.md-prose code {
+
+.md-prose blockquote[data-callout]::before {
+  content: attr(data-callout-title);
+  display: block;
+  font-size: 0.8em;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  margin-bottom: 0.35em;
+}
+.md-prose blockquote[data-callout="note"] { border-left-color: #3b82f6; }
+.md-prose blockquote[data-callout="tip"] { border-left-color: #10b981; }
+.md-prose blockquote[data-callout="important"] { border-left-color: #8b5cf6; }
+.md-prose blockquote[data-callout="warning"] { border-left-color: #f59e0b; }
+.md-prose blockquote[data-callout="caution"] { border-left-color: #ef4444; }
+
+.md-prose :not(pre) > code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  background: #e2e8f0;
+  background: var(--cr-code-bg);
   padding: 0.15em 0.35em;
   border-radius: 0.25rem;
-  font-size: 0.9em;
+  font-size: 0.88em;
 }
-.md-prose pre {
-  background: #0f172a;
-  color: #e2e8f0;
-  padding: 1rem;
-  border-radius: 0.5rem;
-  overflow-x: auto;
-  margin: 1em 0;
-}
-.md-prose pre code {
-  background: transparent;
-  padding: 0;
-  color: inherit;
-  font-size: 0.875rem;
-}
+
 .md-prose table {
   width: 100%;
   border-collapse: collapse;
@@ -72,17 +134,21 @@
   overflow-x: auto;
 }
 .md-prose th, .md-prose td {
-  border: 1px solid #cbd5e1;
+  border: 1px solid var(--cr-border);
   padding: 0.5rem 0.75rem;
   text-align: left;
 }
-.md-prose th { background: #f1f5f9; font-weight: 600; }
+.md-prose th { background: var(--cr-quote-bg); font-weight: 600; }
+
 .md-prose img {
   max-width: 100%;
   height: auto;
   border-radius: 0.5rem;
   margin: 1rem auto;
   display: block;
+  cursor: zoom-in;
 }
-.md-prose a { color: #4f46e5; text-decoration: underline; }
-.md-prose hr { border: 0; border-top: 1px solid #e2e8f0; margin: 1.5rem 0; }
+
+.md-prose a { color: var(--cr-link); text-decoration: underline; }
+.md-prose hr { border: 0; border-top: 1px solid var(--cr-border); margin: 1.5rem 0; }
+.md-prose .katex-display { overflow-x: auto; padding: 0.35em 0; }
