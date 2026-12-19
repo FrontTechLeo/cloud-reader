@@ -3,15 +3,14 @@ name: Build Android (Capacitor)
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths:
-      - "apps/web/**"
-      - ".github/workflows/build-android.yml"
     tags: ["v*"]
   pull_request:
     paths:
       - "apps/web/**"
       - ".github/workflows/build-android.yml"
+
+permissions:
+  contents: write
 
 jobs:
   android:
@@ -52,15 +51,73 @@ jobs:
           pnpm build:web
           pnpm --filter @cloud-reader/web exec cap sync android
 
-      - name: Assemble debug APK
+      - name: Prepare signing keystore (release secret or ephemeral preview key)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "${RUNNER_TEMP}/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${KEY_ALIAS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${KEY_PASS}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=release" >> "$GITHUB_ENV"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            # Ephemeral key allows installing preview release APKs before persistent keystore secrets are configured.
+            EPHEMERAL_PASS="ephemeral-$(date +%s)"
+            keytool -genkeypair -noprompt \
+              -keystore "${RUNNER_TEMP}/preview.jks" \
+              -storepass "$EPHEMERAL_PASS" -keypass "$EPHEMERAL_PASS" \
+              -alias cloud-reader-preview \
+              -keyalg RSA -keysize 2048 -validity 365 \
+              -dname "CN=Cloud Reader Preview,O=FrontTechLeo,C=CN"
+            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/preview.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=cloud-reader-preview" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${EPHEMERAL_PASS}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=preview" >> "$GITHUB_ENV"
+          else
+            echo "SIGNING_MODE=debug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Assemble APK
         working-directory: apps/web/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            export APP_VERSION_NAME="$TAG_VER"
+            export APP_VERSION_CODE="${GITHUB_RUN_NUMBER}"
+            ./gradlew assembleRelease --no-daemon
+            APK_SRC="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+            cp "$APK_SRC" "${RUNNER_TEMP}/cloud-reader-${GITHUB_REF_NAME}-android.apk"
+            echo "APK_OUT=${RUNNER_TEMP}/cloud-reader-${GITHUB_REF_NAME}-android.apk" >> "$GITHUB_ENV"
+          else
+            ./gradlew assembleDebug --no-daemon
+            APK_SRC="$(find app/build/outputs/apk/debug -name '*.apk' | head -n 1)"
+            echo "APK_OUT=${APK_SRC}" >> "$GITHUB_ENV"
+          fi
 
-      - name: Upload debug APK artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cloud-reader-android-debug
-          path: apps/web/android/app/build/outputs/apk/debug/*.apk
+          name: cloud-reader-android-${{ github.ref_type == 'tag' && github.ref_name || 'debug' }}
+          path: ${{ env.APK_OUT }}
           retention-days: 14
+
+      - name: Attach APK to GitHub Release (on v* tag)
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "cloud-reader ${TAG}" --generate-notes || true
+          fi
+          gh release upload "$TAG" "${APK_OUT}" --clobber
+          if [ "${SIGNING_MODE}" = "preview" ]; then
+            echo "NOTE: Uploaded release APK was signed with an ephemeral preview key (configure ANDROID_KEYSTORE_* secrets for persistent in-place upgrades)."
+          fi
