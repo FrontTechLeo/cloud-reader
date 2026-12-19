@@ -1,2 +1,7 @@
 packages:
   - "apps/web"
+
+onlyBuiltDependencies:
+  - "@firebase/util"
+  - esbuild
+  - protobufjs
