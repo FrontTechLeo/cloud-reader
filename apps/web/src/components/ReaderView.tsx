@@ -107,6 +107,7 @@ export function ReaderView({
   const [docCache, setDocCache] = useState<Record<string, string>>({});
   const [currentFile, setCurrentFile] = useState<string>('');
   const [markdown, setMarkdown] = useState<string>('');
+  const [loadedFile, setLoadedFile] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [docLoading, setDocLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -417,6 +418,7 @@ export function ReaderView({
         if (offlineTextsRef.current[currentFile] && !navigator.onLine) {
           if (!cancelled) {
             setMarkdown(offlineTextsRef.current[currentFile]);
+            setLoadedFile(currentFile);
             setFmExpanded(false);
           }
           return;
@@ -428,6 +430,7 @@ export function ReaderView({
         const text = await res.text();
         if (!cancelled) {
           setMarkdown(text);
+          setLoadedFile(currentFile);
           setDocCache((prev) => ({ ...prev, [currentFile]: text }));
           setFmExpanded(false);
         }
@@ -435,6 +438,7 @@ export function ReaderView({
         if (!cancelled) {
           if (offlineTextsRef.current[currentFile]) {
             setMarkdown(offlineTextsRef.current[currentFile]);
+            setLoadedFile(currentFile);
             setError('网络不可用，已切换至离线缓存内容');
           } else {
             setError(err instanceof Error ? err.message : '读取文档失败');
@@ -521,7 +525,7 @@ export function ReaderView({
 
   // Restore saved reading position (scroll ratio or heading anchor) once per file load.
   useEffect(() => {
-    if (docLoading || !currentFile || !manifest) return;
+    if (docLoading || !currentFile || !manifest || loadedFile !== currentFile) return;
     const key = `${archiveId}:${currentFile}`;
     if (restoredFileKeyRef.current === key) return;
     restoredFileKeyRef.current = key;
@@ -578,7 +582,7 @@ export function ReaderView({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [archiveId, currentFile, docLoading, manifest, parsed.body]);
+  }, [archiveId, currentFile, docLoading, loadedFile, manifest, parsed.body]);
 
   function handleUserScrollStart() {
     userScrolledRef.current = true;
