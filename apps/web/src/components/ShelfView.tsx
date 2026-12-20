@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
   Clock,
+  Folder,
+  FolderCog,
   LogOut,
   Palette,
   Pin,
@@ -11,11 +13,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  DEFAULT_COLLECTION_ID,
   deleteArchive,
   listArchives,
+  listCollections,
+  moveArchiveCollection,
   pinArchive,
   unpinArchive,
   type ArchiveListItem,
+  type Collection,
   type LastRead,
 } from '../lib/api';
 import {
@@ -35,8 +41,36 @@ import {
   type ReaderSettings,
 } from '../lib/theme';
 import { UploadPanel } from './UploadPanel';
+import { CollectionManagerModal } from './CollectionManagerModal';
 
 const SHELF_CACHE_PREFIX = 'cloud-reader:shelf-cache:v1:';
+const COLLECTIONS_CACHE_KEY = 'cloud-reader:collections:v1';
+const FALLBACK_DEFAULT_COLLECTION: Collection = {
+  id: DEFAULT_COLLECTION_ID,
+  uid: '',
+  name: '默认',
+  description: '未指定集合的文档默认保存在这里',
+};
+
+function readCollectionsCache(): Collection[] {
+  try {
+    const raw = window.localStorage.getItem(COLLECTIONS_CACHE_KEY);
+    if (!raw) return [FALLBACK_DEFAULT_COLLECTION];
+    const parsed = JSON.parse(raw) as Collection[];
+    if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  } catch {
+    // ignore storage errors
+  }
+  return [FALLBACK_DEFAULT_COLLECTION];
+}
+
+function writeCollectionsCache(items: Collection[]): void {
+  try {
+    window.localStorage.setItem(COLLECTIONS_CACHE_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readShelfCache(tab: 'temp' | 'pinned'): ArchiveListItem[] | null {
   try {
@@ -80,7 +114,21 @@ export function ShelfView({
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [collectionModalOpen, setCollectionModalOpen] = useState(false);
+  const [collections, setCollections] = useState<Collection[]>(() => readCollectionsCache());
+  const [selectedCollection, setSelectedCollection] = useState<string>('all');
   const [lastRead, setLastRead] = useState<LastRead | null>(() => getLocalLastRead());
+
+  const loadCollections = useCallback(async () => {
+    try {
+      const res = await listCollections();
+      const next = res.items?.length ? res.items : [FALLBACK_DEFAULT_COLLECTION];
+      setCollections(next);
+      writeCollectionsCache(next);
+    } catch {
+      // keep cached collections on transient errors
+    }
+  }, []);
 
   const load = useCallback(async (showSkeleton = false) => {
     const cached = readShelfCache(tab);
@@ -115,8 +163,16 @@ export function ShelfView({
   }, [load]);
 
   useEffect(() => {
+    void loadCollections();
+  }, [loadCollections]);
+
+  useEffect(() => {
     if (!onRegisterBackHandler) return;
     onRegisterBackHandler(() => {
+      if (collectionModalOpen) {
+        setCollectionModalOpen(false);
+        return true;
+      }
       if (themeMenuOpen) {
         setThemeMenuOpen(false);
         return true;
@@ -124,7 +180,33 @@ export function ShelfView({
       return false;
     });
     return () => onRegisterBackHandler(null);
-  }, [onRegisterBackHandler, themeMenuOpen]);
+  }, [onRegisterBackHandler, collectionModalOpen, themeMenuOpen]);
+
+  const filteredItems = useMemo(() => {
+    if (selectedCollection === 'all') return items;
+    return items.filter(
+      (item) => (item.collection_id || DEFAULT_COLLECTION_ID) === selectedCollection,
+    );
+  }, [items, selectedCollection]);
+
+  async function handleMoveCollection(item: ArchiveListItem, collectionId: string) {
+    setBusyId(item.id);
+    setError(null);
+    try {
+      await moveArchiveCollection(item.id, collectionId);
+      setItems((prev) => {
+        const next = prev.map((it) =>
+          it.id === item.id ? { ...it, collection_id: collectionId } : it,
+        );
+        writeShelfCache(tab, next);
+        return next;
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '移动集合失败');
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   async function handleTogglePin(item: ArchiveListItem) {
     setBusyId(item.id);
@@ -273,11 +355,55 @@ export function ShelfView({
         })()}
 
         <UploadPanel
+          collections={collections}
+          defaultCollectionId={
+            selectedCollection === 'all' ? DEFAULT_COLLECTION_ID : selectedCollection
+          }
           onUploaded={(archiveId) => {
             setTab('temp');
             onOpenArchive(archiveId);
           }}
         />
+
+        <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-1">
+          <button
+            type="button"
+            onClick={() => setSelectedCollection('all')}
+            className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
+              selectedCollection === 'all'
+                ? 'cr-badge-pin border-transparent font-semibold'
+                : 'cr-card cr-border cr-muted hover:opacity-90'
+            }`}
+          >
+            全部
+          </button>
+          {collections.map((c) => {
+            const active = selectedCollection === c.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setSelectedCollection(c.id)}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  active
+                    ? 'cr-badge-pin border-transparent font-semibold'
+                    : 'cr-card cr-border cr-muted hover:opacity-90'
+                }`}
+              >
+                <Folder className="h-3 w-3" />
+                {c.name}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setCollectionModalOpen(true)}
+            className="cr-card cr-border inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed px-3 py-1 text-xs font-medium hover:opacity-90"
+          >
+            <FolderCog className="h-3 w-3" />
+            管理集合
+          </button>
+        </div>
 
         <div className="mb-4 flex items-center justify-between">
           <div className="cr-sidebar cr-border inline-flex rounded-full border p-1">
@@ -302,7 +428,10 @@ export function ShelfView({
           </div>
           <button
             type="button"
-            onClick={() => void load(false)}
+            onClick={() => {
+              void load(false);
+              void loadCollections();
+            }}
             className="cr-card cr-border inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs hover:opacity-90"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
@@ -322,19 +451,22 @@ export function ShelfView({
               <div key={i} className="cr-card h-32 animate-pulse rounded-2xl border opacity-70" />
             ))}
           </div>
-        ) : items.length === 0 ? (
+        ) : filteredItems.length === 0 ? (
           <div className="cr-card cr-border cr-muted rounded-2xl border border-dashed p-12 text-center text-sm">
-            {tab === 'temp'
-              ? '暂无临时文档包，拖入文件夹或 .zip 开始阅读吧。'
-              : '暂无永久收藏的文档包。'}
+            {selectedCollection !== 'all'
+              ? '当前集合下暂无文档包，可切换其他集合或上传至此集合。'
+              : tab === 'temp'
+                ? '暂无临时文档包，拖入文件夹或 .zip 开始阅读吧。'
+                : '暂无永久收藏的文档包。'}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((item) => {
+            {filteredItems.map((item) => {
               const localProg = getLocalArchiveProgress(item.id);
               const savedFile = localProg?.current_file;
               const savedPos = savedFile ? localProg?.positions[savedFile] : undefined;
               const savedPct = savedPos ? getProgressPercent(savedPos.scroll_ratio) : 0;
+              const itemCollectionId = item.collection_id || DEFAULT_COLLECTION_ID;
               return (
               <div
                 key={item.id}
@@ -357,6 +489,23 @@ export function ShelfView({
                     <span>{formatBytes(item.total_bytes)}</span>
                   </div>
                 </button>
+
+                <div className="mt-3 flex items-center gap-1.5">
+                  <Folder className="cr-muted h-3 w-3 shrink-0" />
+                  <select
+                    value={itemCollectionId}
+                    disabled={busyId === item.id}
+                    onChange={(e) => void handleMoveCollection(item, e.target.value)}
+                    aria-label={`移动「${item.title}」到集合`}
+                    className="cr-input max-w-44 rounded-lg border px-2 py-0.5 text-[11px] font-medium outline-none"
+                  >
+                    {collections.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
                 <div className="cr-border mt-4 flex items-center justify-between border-t pt-3">
                   <span
@@ -406,6 +555,19 @@ export function ShelfView({
           </div>
         )}
       </main>
+
+      <CollectionManagerModal
+        open={collectionModalOpen}
+        collections={collections}
+        onChanged={async (deletedId) => {
+          if (deletedId && selectedCollection === deletedId) {
+            setSelectedCollection('all');
+          }
+          await loadCollections();
+          await load(true);
+        }}
+        onClose={() => setCollectionModalOpen(false)}
+      />
     </div>
   );
 }

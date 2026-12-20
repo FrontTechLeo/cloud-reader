@@ -215,6 +215,7 @@ export async function uploadBundle(
   title: string,
   assets: LocalAsset[],
   onProgress: (p: UploadProgress) => void,
+  collectionId?: string,
 ): Promise<string> {
   if (assets.length === 0) throw new Error('未检测到可上传的文件');
   if (assets.length > 500) throw new Error(`文件数超过上限（${assets.length} / 500）`);
@@ -232,6 +233,7 @@ export async function uploadBundle(
   const init = await initArchive(
     title,
     assets.map((a) => ({ path: a.path, size: a.size, mime: a.mime })),
+    collectionId,
   );
 
   const byPath = new Map(assets.map((a) => [a.path, a]));
