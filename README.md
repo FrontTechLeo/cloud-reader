@@ -47,6 +47,8 @@ cloud-reader/
 - **Go**: 1.24+
 - **Node**: 22+
 - **Android debugging**: Supports remote `adb connect <host>:<port>` without requiring a full local Android SDK when APKs are built via GitHub Actions.
+  - **PR Debug APK (coexists with Release)**: Debug builds use `applicationIdSuffix ".debug"` and display as **Cloud Reader Debug**, so they can be installed side-by-side with the signed release app. Every PR automatically uploads `cloud-reader-android-debug` as a workflow artifact.
+  - **Live H5 Debug Shell (no rebuild for frontend edits)**: Trigger **Build Android (Capacitor)** via `workflow_dispatch` with `server_url` (e.g. `https://<your-site>.web.app` or `http://localhost:5173` via `adb reverse`) to produce `cloud-reader-android-live-debug`. Release tag builds always force `CAPACITOR_BUILD_MODE=release` and ignore `CAPACITOR_SERVER_URL`.
 
 ## License
 
