@@ -55,7 +55,7 @@ import { CodeBlock } from './CodeBlock';
 import { MermaidBlock } from './MermaidBlock';
 import { ImageLightbox, type LightboxImage } from './ImageLightbox';
 import { TypographyPopover } from './TypographyPopover';
-import { SearchModal } from './SearchModal';
+import { SearchModal, type SearchMatch } from './SearchModal';
 import {
   cacheArchiveOffline,
   getOfflineArchive,
@@ -134,6 +134,9 @@ export function ReaderView({
   const localProgressTimerRef = useRef<number | null>(null);
   const restoreToastTimerRef = useRef<number | null>(null);
   const restoreRetryTimerRef = useRef<number | null>(null);
+  const searchFlashTimerRef = useRef<number | null>(null);
+  const searchTargetElRef = useRef<HTMLElement | null>(null);
+  const pendingSearchRef = useRef<{ path: string; query: string; matchIndex: number } | null>(null);
   const isRestoringRef = useRef(false);
   const userScrolledRef = useRef(false);
   const restoredFileKeyRef = useRef('');
@@ -248,6 +251,9 @@ export function ReaderView({
       }
       if (restoreRetryTimerRef.current !== null) {
         window.clearTimeout(restoreRetryTimerRef.current);
+      }
+      if (searchFlashTimerRef.current !== null) {
+        window.clearTimeout(searchFlashTimerRef.current);
       }
       objectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
       objectUrlsRef.current = [];
@@ -417,8 +423,10 @@ export function ReaderView({
       try {
         if (offlineTextsRef.current[currentFile] && !navigator.onLine) {
           if (!cancelled) {
-            setMarkdown(offlineTextsRef.current[currentFile]);
+            const text = offlineTextsRef.current[currentFile];
+            setMarkdown(text);
             setLoadedFile(currentFile);
+            setDocCache((prev) => ({ ...prev, [currentFile]: text }));
             setFmExpanded(false);
           }
           return;
@@ -523,6 +531,121 @@ export function ReaderView({
     return current;
   }
 
+  const scrollToSearchMatch = useCallback(
+    (query: string, matchIndex: number): boolean => {
+      const articleEl = articleRef.current;
+      const scrollEl = scrollRef.current;
+      const q = query.trim().toLowerCase();
+      if (!articleEl || !scrollEl || !q) return false;
+
+      if (searchTargetElRef.current) {
+        searchTargetElRef.current.classList.remove('cr-search-target');
+        searchTargetElRef.current = null;
+      }
+      if (searchFlashTimerRef.current !== null) {
+        window.clearTimeout(searchFlashTimerRef.current);
+        searchFlashTimerRef.current = null;
+      }
+
+      // First try exact text-node matches so Range gives pixel-accurate scroll coordinates.
+      const walker = document.createTreeWalker(articleEl, NodeFilter.SHOW_TEXT);
+      const hits: Array<{ node: Text; start: number }> = [];
+      let currentNode = walker.nextNode();
+      while (currentNode) {
+        const textNode = currentNode as Text;
+        const parentTag = textNode.parentElement?.tagName;
+        if (parentTag !== 'STYLE' && parentTag !== 'SCRIPT') {
+          const val = (textNode.nodeValue || '').toLowerCase();
+          let pos = 0;
+          while (pos <= val.length - q.length) {
+            const idx = val.indexOf(q, pos);
+            if (idx === -1) break;
+            hits.push({ node: textNode, start: idx });
+            pos = idx + Math.max(1, q.length);
+          }
+        }
+        currentNode = walker.nextNode();
+      }
+
+      let targetEl: HTMLElement | null = null;
+      let targetTop: number | null = null;
+      const scrollerRect = scrollEl.getBoundingClientRect();
+
+      if (hits.length > 0) {
+        const chosen = hits[Math.min(Math.max(0, matchIndex), hits.length - 1)];
+        const range = document.createRange();
+        range.setStart(chosen.node, chosen.start);
+        range.setEnd(chosen.node, chosen.start + q.length);
+        const rect = range.getBoundingClientRect();
+        targetTop = rect.top;
+        targetEl =
+          chosen.node.parentElement?.closest('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr') ||
+          chosen.node.parentElement;
+      } else {
+        // Fallback for matches spanning inline syntax tokens (e.g., Shiki <span> or bold/code splits).
+        const blocks = Array.from(
+          articleEl.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, tr'),
+        ).filter((el) => (el.textContent || '').toLowerCase().includes(q));
+        if (blocks.length > 0) {
+          targetEl = blocks[Math.min(Math.max(0, matchIndex), blocks.length - 1)];
+          targetTop = targetEl.getBoundingClientRect().top;
+        }
+      }
+
+      if (targetTop === null) return false;
+
+      userScrolledRef.current = true;
+      const offset = Math.max(0, scrollEl.scrollTop + (targetTop - scrollerRect.top) - scrollerRect.height * 0.25);
+      scrollEl.scrollTo({ top: offset, behavior: 'smooth' });
+
+      if (targetEl) {
+        // Force reflow when re-highlighting the same block consecutively.
+        void targetEl.offsetWidth;
+        targetEl.classList.add('cr-search-target');
+        searchTargetElRef.current = targetEl;
+        searchFlashTimerRef.current = window.setTimeout(() => {
+          targetEl?.classList.remove('cr-search-target');
+          if (searchTargetElRef.current === targetEl) {
+            searchTargetElRef.current = null;
+          }
+          searchFlashTimerRef.current = null;
+        }, 2300);
+      }
+
+      dirtyProgressRef.current = true;
+      window.setTimeout(() => {
+        const { headingId, ratio } = computeScrollState();
+        persistProgressNow(currentFileRef.current, headingId, ratio, false);
+      }, 450);
+      return true;
+    },
+    [computeScrollState, persistProgressNow],
+  );
+
+  const handleSelectSearchMatch = useCallback(
+    (match: SearchMatch) => {
+      if (match.path === currentFileRef.current) {
+        if (match.query && match.matchIndex >= 0) {
+          window.requestAnimationFrame(() => {
+            scrollToSearchMatch(match.query, match.matchIndex);
+          });
+        }
+        return;
+      }
+      if (match.query && match.matchIndex >= 0) {
+        pendingSearchRef.current = {
+          path: match.path,
+          query: match.query,
+          matchIndex: match.matchIndex,
+        };
+      } else {
+        pendingSearchRef.current = null;
+      }
+      switchFile(match.path);
+    },
+    [scrollToSearchMatch, switchFile],
+  );
+
   // Restore saved reading position (scroll ratio or heading anchor) once per file load.
   useEffect(() => {
     if (docLoading || !currentFile || !manifest || loadedFile !== currentFile) return;
@@ -531,6 +654,26 @@ export function ReaderView({
     restoredFileKeyRef.current = key;
     docLoadedRef.current = true;
     userScrolledRef.current = false;
+
+    const pendingSearch = pendingSearchRef.current;
+    if (pendingSearch && pendingSearch.path === currentFile) {
+      pendingSearchRef.current = null;
+      const rafId = window.requestAnimationFrame(() => {
+        const found = scrollToSearchMatch(pendingSearch.query, pendingSearch.matchIndex);
+        if (!found) {
+          if (restoreRetryTimerRef.current !== null) {
+            window.clearTimeout(restoreRetryTimerRef.current);
+          }
+          restoreRetryTimerRef.current = window.setTimeout(() => {
+            restoreRetryTimerRef.current = null;
+            scrollToSearchMatch(pendingSearch.query, pendingSearch.matchIndex);
+          }, 300);
+        }
+      });
+      return () => {
+        window.cancelAnimationFrame(rafId);
+      };
+    }
 
     const saved = positionsRef.current[currentFile];
     const applyRestore = (showToast: boolean) => {
@@ -582,7 +725,7 @@ export function ReaderView({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [archiveId, currentFile, docLoading, loadedFile, manifest, parsed.body]);
+  }, [archiveId, currentFile, docLoading, loadedFile, manifest, parsed.body, scrollToSearchMatch]);
 
   function handleUserScrollStart() {
     userScrolledRef.current = true;
@@ -1028,8 +1171,9 @@ export function ReaderView({
       <SearchModal
         open={searchOpen}
         files={mdFiles.map((f) => f.path)}
+        currentFile={currentFile}
         loadedDocs={docCache}
-        onSelectFile={(path) => switchFile(path)}
+        onSelectMatch={handleSelectSearchMatch}
         onClose={() => setSearchOpen(false)}
       />
     </div>

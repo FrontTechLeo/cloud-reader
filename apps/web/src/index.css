@@ -319,3 +319,31 @@ html, body {
 .md-prose a { color: var(--cr-link); text-decoration: underline; }
 .md-prose hr { border: 0; border-top: 1px solid var(--cr-border); margin: 1.5rem 0; }
 .md-prose .katex-display { overflow-x: auto; padding: 0.35em 0; }
+
+.cr-search-mark {
+  background-color: var(--cr-pin-bg);
+  color: var(--cr-primary);
+  border-radius: 0.2rem;
+  padding: 0 0.15rem;
+  font-weight: 600;
+}
+
+@keyframes cr-search-flash {
+  0% {
+    background-color: var(--cr-pin-bg);
+    box-shadow: 0 0 0 4px var(--cr-pin-bg);
+  }
+  70% {
+    background-color: var(--cr-pin-bg);
+    box-shadow: 0 0 0 4px var(--cr-pin-bg);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.cr-search-target {
+  border-radius: 0.375rem;
+  animation: cr-search-flash 2.2s ease-out;
+}
