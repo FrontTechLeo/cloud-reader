@@ -228,6 +228,33 @@ html, body {
   color: var(--cr-code-block-fg);
 }
 
+.cr-tab-indicator {
+  background-color: var(--cr-primary);
+}
+
+.cr-col-chip-active {
+  background-color: var(--cr-pin-bg);
+  color: var(--cr-primary);
+  border-color: color-mix(in srgb, var(--cr-primary) 32%, transparent);
+}
+
+.cr-hover-soft:hover {
+  background-color: var(--cr-sidebar);
+}
+
+.cr-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.cr-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.cr-fade-right {
+  -webkit-mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 88%, transparent 100%);
+}
+
 .shiki-container pre {
   margin: 0;
   padding: 1rem;
