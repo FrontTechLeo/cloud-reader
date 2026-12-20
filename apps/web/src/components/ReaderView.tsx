@@ -4,9 +4,12 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  FileDown,
   FileText,
   HardDrive,
+  Link2,
   Menu,
+  MoreHorizontal,
   Pin,
   PinOff,
   Search,
@@ -61,9 +64,17 @@ import {
   getOfflineArchive,
   removeOfflineArchive,
 } from '../lib/offlineCache';
+import {
+  buildDocumentShareUrl,
+  copyTextToClipboard,
+  downloadArchiveZip,
+  downloadCurrentMarkdown,
+} from '../lib/download';
 
 interface ReaderViewProps {
   archiveId: string;
+  initialFile?: string | null;
+  onFileChange?: (filePath: string) => void;
   settings: ReaderSettings;
   onChangeSettings: (next: ReaderSettings) => void;
   onBack: () => void;
@@ -97,6 +108,8 @@ function extractText(node: unknown): string {
 
 export function ReaderView({
   archiveId,
+  initialFile,
+  onFileChange,
   settings,
   onChangeSettings,
   onBack,
@@ -113,6 +126,7 @@ export function ReaderView({
   const [error, setError] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [fmExpanded, setFmExpanded] = useState(false);
   const [headings, setHeadings] = useState<HeadingItem[]>([]);
@@ -122,6 +136,8 @@ export function ReaderView({
   const [isOffline, setIsOffline] = useState(false);
   const [offlineCaching, setOfflineCaching] = useState(false);
   const [offlineProgress, setOfflineProgress] = useState('');
+  const [zipExporting, setZipExporting] = useState(false);
+  const [zipProgress, setZipProgress] = useState('');
   const [restoreToast, setRestoreToast] = useState<string | null>(null);
   const offlineTextsRef = useRef<Record<string, string>>({});
   const objectUrlsRef = useRef<string[]>([]);
@@ -130,6 +146,10 @@ export function ReaderView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const settingsPopoverRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const initialFileRef = useRef<string | null>(initialFile || null);
+  const initialFileConsumedRef = useRef(false);
   const progressTimerRef = useRef<number | null>(null);
   const localProgressTimerRef = useRef<number | null>(null);
   const restoreToastTimerRef = useRef<number | null>(null);
@@ -156,7 +176,10 @@ export function ReaderView({
 
   useEffect(() => {
     currentFileRef.current = currentFile;
-  }, [currentFile]);
+    if (currentFile && onFileChange) {
+      onFileChange(currentFile);
+    }
+  }, [currentFile, onFileChange]);
 
   useEffect(() => {
     archiveTitleRef.current = manifest?.archive.title || '';
@@ -296,6 +319,29 @@ export function ReaderView({
     };
   }, [settingsOpen]);
 
+  // Close more menu when clicking/tapping outside.
+  useEffect(() => {
+    if (!moreOpen) return;
+    function handleOutside(e: MouseEvent | TouchEvent) {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (moreBtnRef.current?.contains(target)) return;
+      if (moreMenuRef.current?.contains(target)) return;
+      setMoreOpen(false);
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') setMoreOpen(false);
+    }
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [moreOpen]);
+
   // Let Android hardware / edge-swipe back dismiss in-reader overlays before leaving the reader.
   useEffect(() => {
     if (!onRegisterBackHandler) return;
@@ -306,6 +352,10 @@ export function ReaderView({
       }
       if (searchOpen) {
         setSearchOpen(false);
+        return true;
+      }
+      if (moreOpen) {
+        setMoreOpen(false);
         return true;
       }
       if (settingsOpen) {
@@ -319,7 +369,7 @@ export function ReaderView({
       return false;
     });
     return () => onRegisterBackHandler(null);
-  }, [onRegisterBackHandler, lightboxIdx, searchOpen, settingsOpen, sidebarOpen]);
+  }, [onRegisterBackHandler, lightboxIdx, searchOpen, moreOpen, settingsOpen, sidebarOpen]);
 
   const loadManifest = useCallback(async () => {
     setLoading(true);
@@ -342,7 +392,15 @@ export function ReaderView({
       const validMdPaths = new Set(
         data.archive.files.filter((f) => f.is_md).map((f) => f.path),
       );
-      const candidate = merged?.current_file || data.archive.entry_file;
+      const requestedInitial =
+        !initialFileConsumedRef.current && initialFileRef.current
+          ? initialFileRef.current
+          : null;
+      initialFileConsumedRef.current = true;
+      const candidate =
+        requestedInitial && validMdPaths.has(requestedInitial)
+          ? requestedInitial
+          : merged?.current_file || data.archive.entry_file;
       const initial = validMdPaths.has(candidate) ? candidate : data.archive.entry_file;
       setCurrentFile(initial);
       const initialPos = positionsRef.current[initial];
@@ -377,7 +435,19 @@ export function ReaderView({
         const localProg = getLocalArchiveProgress(archiveId);
         const merged = mergeArchiveProgress(cached.manifest.progress, localProg);
         positionsRef.current = { ...(merged?.positions || {}) };
-        setCurrentFile(merged?.current_file || cached.manifest.archive.entry_file);
+        const validMdPaths = new Set(
+          cached.manifest.archive.files.filter((f) => f.is_md).map((f) => f.path),
+        );
+        const requestedInitial =
+          !initialFileConsumedRef.current && initialFileRef.current
+            ? initialFileRef.current
+            : null;
+        initialFileConsumedRef.current = true;
+        const candidate =
+          requestedInitial && validMdPaths.has(requestedInitial)
+            ? requestedInitial
+            : merged?.current_file || cached.manifest.archive.entry_file;
+        setCurrentFile(validMdPaths.has(candidate) ? candidate : cached.manifest.archive.entry_file);
         setError('当前处于离线模式，正在使用本地缓存阅读');
       } else {
         const msg = err instanceof Error ? err.message : '加载文档包失败';
@@ -764,12 +834,74 @@ export function ReaderView({
     }, 1500);
   }
 
+  const showNotice = useCallback((msg: string, ms = 2400) => {
+    setRestoreToast(msg);
+    if (restoreToastTimerRef.current !== null) {
+      window.clearTimeout(restoreToastTimerRef.current);
+    }
+    restoreToastTimerRef.current = window.setTimeout(() => {
+      setRestoreToast(null);
+      restoreToastTimerRef.current = null;
+    }, ms);
+  }, []);
+
+  async function handleCopyDocLink() {
+    setMoreOpen(false);
+    const link = buildDocumentShareUrl(archiveId, currentFileRef.current);
+    const ok = await copyTextToClipboard(link);
+    showNotice(ok ? '已复制当前文档链接' : '复制失败，请复制浏览器地址栏');
+  }
+
+  async function handleDownloadCurrentMd() {
+    setMoreOpen(false);
+    if (!currentFileRef.current) return;
+    try {
+      const outcome = await downloadCurrentMarkdown(currentFileRef.current, markdown);
+      if (outcome === 'downloaded') {
+        showNotice('已开始下载当前 Markdown');
+      } else if (outcome === 'native-hint') {
+        showNotice('App 端请用 Web 版或分享导出');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '下载当前文件失败');
+    }
+  }
+
+  async function handleDownloadArchiveZip() {
+    if (!manifest || zipExporting) return;
+    setMoreOpen(false);
+    setZipExporting(true);
+    setZipProgress('准备中...');
+    showNotice('正在打包文档包…', 6000);
+    try {
+      const cached = await getOfflineArchive(archiveId);
+      const outcome = await downloadArchiveZip(
+        manifest,
+        ensureSignedUrl,
+        cached,
+        (done, total) => setZipProgress(`${done}/${total}`),
+      );
+      if (outcome === 'downloaded') {
+        showNotice('已开始下载整包 .zip');
+      } else if (outcome === 'native-hint') {
+        showNotice('App 端暂不支持直接存文件，请在 Web 端导出');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '打包下载失败');
+    } finally {
+      setZipExporting(false);
+      setZipProgress('');
+    }
+  }
+
   async function handleToggleOffline() {
     if (!manifest || offlineCaching) return;
+    setMoreOpen(false);
     if (isOffline) {
       await removeOfflineArchive(archiveId);
       offlineTextsRef.current = {};
       setIsOffline(false);
+      showNotice('已清除离线缓存');
       return;
     }
     setOfflineCaching(true);
@@ -781,6 +913,7 @@ export function ReaderView({
       offlineTextsRef.current = record.texts;
       setDocCache((prev) => ({ ...prev, ...record.texts }));
       setIsOffline(true);
+      showNotice('整包已缓存，支持离线阅读');
     } catch (err) {
       setError(err instanceof Error ? err.message : '离线缓存失败');
     } finally {
@@ -791,12 +924,15 @@ export function ReaderView({
 
   async function togglePin() {
     if (!manifest) return;
+    setMoreOpen(false);
     try {
       flushCurrentProgress(true);
       if (manifest.archive.is_pinned) {
         await unpinArchive(archiveId);
+        showNotice('已移回临时暂存');
       } else {
         await pinArchive(archiveId);
+        showNotice('已转为永久收藏');
       }
       await loadManifest();
     } catch (err) {
@@ -862,6 +998,7 @@ export function ReaderView({
             type="button"
             onClick={() => {
               setSettingsOpen(false);
+              setMoreOpen(false);
               setSearchOpen(true);
             }}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-400/30 px-2 py-1.5 text-xs hover:bg-slate-500/10"
@@ -876,7 +1013,10 @@ export function ReaderView({
             type="button"
             aria-expanded={settingsOpen}
             aria-label="主题与排版"
-            onClick={() => setSettingsOpen((v) => !v)}
+            onClick={() => {
+              setMoreOpen(false);
+              setSettingsOpen((v) => !v);
+            }}
             className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs hover:bg-slate-500/10 ${
               settingsOpen ? 'cr-badge-pin border-transparent' : 'border-slate-400/30'
             }`}
@@ -896,43 +1036,118 @@ export function ReaderView({
             </div>
           )}
 
-          <span className="cr-muted hidden text-xs md:inline">
-            {manifest.archive.is_pinned ? '永久保存' : formatRemaining(manifest.archive.remaining_seconds)}
-          </span>
           <button
+            ref={moreBtnRef}
             type="button"
-            onClick={() => void handleToggleOffline()}
-            disabled={offlineCaching}
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold ${
-              isOffline ? 'cr-badge-temp' : 'cr-border border hover:bg-slate-500/10'
-            } disabled:opacity-50`}
-            title={isOffline ? '点击清除离线缓存' : '一键缓存整包用于离线阅读'}
+            aria-expanded={moreOpen}
+            aria-label="更多操作"
+            onClick={() => {
+              setSettingsOpen(false);
+              setMoreOpen((v) => !v);
+            }}
+            className={`relative inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs hover:bg-slate-500/10 ${
+              moreOpen ? 'cr-badge-pin border-transparent' : 'border-slate-400/30'
+            }`}
+            title="更多操作（离线、收藏、链接、下载）"
           >
-            {isOffline ? <HardDrive className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
+            <MoreHorizontal className="h-3.5 w-3.5" />
+            {(isOffline || manifest.archive.is_pinned) && (
+              <span
+                className="cr-tab-indicator absolute top-1 right-1 h-1.5 w-1.5 rounded-full"
+                aria-hidden="true"
+              />
+            )}
             <span className="hidden sm:inline">
-              {offlineCaching ? offlineProgress : isOffline ? '已离线' : '离线'}
+              {offlineCaching ? `缓存 ${offlineProgress}` : zipExporting ? `打包 ${zipProgress}` : '更多'}
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void togglePin()}
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold ${
-              manifest.archive.is_pinned
-                ? 'cr-badge-pin'
-                : 'cr-border border hover:bg-slate-500/10'
-            }`}
-          >
-            {manifest.archive.is_pinned ? (
-              <>
-                <PinOff className="h-3.5 w-3.5" /> <span className="hidden sm:inline">取消收藏</span>
-              </>
-            ) : (
-              <>
-                <Pin className="h-3.5 w-3.5" /> <span className="hidden sm:inline">转永久</span>
-              </>
-            )}
-          </button>
+          {moreOpen && (
+            <div
+              ref={moreMenuRef}
+              role="menu"
+              onClick={(e) => e.stopPropagation()}
+              className="cr-card cr-border pointer-events-auto absolute right-0 top-10 z-50 w-56 rounded-2xl border p-1.5 text-xs shadow-xl"
+            >
+              <div className="cr-muted flex items-center justify-between px-3 py-1.5 text-[11px]">
+                <span>{manifest.archive.is_pinned ? '永久保存' : formatRemaining(manifest.archive.remaining_seconds)}</span>
+                {isOffline && <span className="cr-badge-temp rounded-full px-1.5 py-0.5 text-[10px]">已离线</span>}
+              </div>
+              <div className="cr-border my-1 border-t" />
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={offlineCaching}
+                onClick={() => void handleToggleOffline()}
+                className="cr-hover-soft flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition disabled:opacity-50"
+              >
+                <HardDrive className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                <span className="flex-1">
+                  {offlineCaching
+                    ? `离线缓存中 (${offlineProgress})`
+                    : isOffline
+                      ? '清除离线缓存'
+                      : '离线缓存整包'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void togglePin()}
+                className="cr-hover-soft flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition"
+              >
+                {manifest.archive.is_pinned ? (
+                  <>
+                    <PinOff className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                    <span className="flex-1">取消永久收藏</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                    <span className="flex-1">转为永久收藏</span>
+                  </>
+                )}
+              </button>
+
+              <div className="cr-border my-1 border-t" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handleCopyDocLink()}
+                className="cr-hover-soft flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition"
+              >
+                <Link2 className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                <span className="flex-1">复制当前文档链接</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!currentFile || docLoading}
+                onClick={() => void handleDownloadCurrentMd()}
+                className="cr-hover-soft flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition disabled:opacity-50"
+              >
+                <FileDown className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                <span className="flex-1">下载当前文件 (.md)</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={zipExporting}
+                onClick={() => void handleDownloadArchiveZip()}
+                className="cr-hover-soft flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                <span className="flex-1">
+                  {zipExporting ? `打包下载中 (${zipProgress})` : '打包下载整包 (.zip)'}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -1162,7 +1377,7 @@ export function ReaderView({
 
       {restoreToast && (
         <div
-          className="cr-card cr-border pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2 rounded-full border px-4 py-1.5 text-xs font-medium shadow-lg"
+          className="cr-card cr-border pointer-events-none fixed bottom-6 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 truncate rounded-full border px-4 py-1.5 text-xs font-medium whitespace-nowrap shadow-lg"
         >
           {restoreToast}
         </div>

@@ -17,8 +17,12 @@ const ReaderView = lazy(() =>
   import('./components/ReaderView').then((m) => ({ default: m.ReaderView })),
 );
 
-function readArchiveParam(): string | null {
-  return new URLSearchParams(window.location.search).get('archive') || null;
+function readRouteParams(): { archiveId: string | null; file: string | null } {
+  const params = new URLSearchParams(window.location.search);
+  return {
+    archiveId: params.get('archive') || null,
+    file: params.get('file') || null,
+  };
 }
 
 export function App() {
@@ -26,7 +30,8 @@ export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authResolved, setAuthResolved] = useState(false);
   const [settings, setSettings] = useState<ReaderSettings>(() => loadReaderSettings());
-  const [activeArchiveId, setActiveArchiveId] = useState<string | null>(() => readArchiveParam());
+  const [route, setRoute] = useState(() => readRouteParams());
+  const activeArchiveId = route.archiveId;
   const activeArchiveIdRef = useRef<string | null>(activeArchiveId);
   const backHandlerRef = useRef<(() => boolean) | null>(null);
   const navigatingBackRef = useRef(false);
@@ -57,9 +62,22 @@ export function App() {
     const url = new URL(window.location.href);
     if (url.searchParams.get('archive') !== id) {
       url.searchParams.set('archive', id);
+      url.searchParams.delete('file');
       window.history.pushState({ archiveId: id }, '', url.toString());
     }
-    setActiveArchiveId(id);
+    setRoute({ archiveId: id, file: null });
+  }, []);
+
+  const handleFileChange = useCallback((filePath: string) => {
+    const curId = activeArchiveIdRef.current;
+    if (!curId || !filePath) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('archive') === curId && url.searchParams.get('file') === filePath) {
+      return;
+    }
+    url.searchParams.set('archive', curId);
+    url.searchParams.set('file', filePath);
+    window.history.replaceState(window.history.state, '', url.toString());
   }, []);
 
   const handleBack = useCallback(() => {
@@ -71,18 +89,19 @@ export function App() {
       return;
     }
     const url = new URL(window.location.href);
-    if (url.searchParams.has('archive')) {
+    if (url.searchParams.has('archive') || url.searchParams.has('file')) {
       url.searchParams.delete('archive');
+      url.searchParams.delete('file');
       window.history.replaceState(null, '', url.toString());
     }
-    setActiveArchiveId(null);
+    setRoute({ archiveId: null, file: null });
   }, []);
 
   // Sync browser/PWA history (edge-swipe back, back button) with active archive state.
   useEffect(() => {
     function onPopState() {
       navigatingBackRef.current = false;
-      setActiveArchiveId(readArchiveParam());
+      setRoute(readRouteParams());
     }
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -141,6 +160,8 @@ export function App() {
       >
         <ReaderView
           archiveId={activeArchiveId}
+          initialFile={route.file}
+          onFileChange={handleFileChange}
           settings={settings}
           onChangeSettings={handleChangeSettings}
           onBack={handleBack}
@@ -157,12 +178,13 @@ export function App() {
       onChangeSettings={handleChangeSettings}
       onLogout={() => {
         setCachedHint(null);
-        if (window.location.search.includes('archive=')) {
+        if (window.location.search.includes('archive=') || window.location.search.includes('file=')) {
           const url = new URL(window.location.href);
           url.searchParams.delete('archive');
+          url.searchParams.delete('file');
           window.history.replaceState(null, '', url.toString());
         }
-        setActiveArchiveId(null);
+        setRoute({ archiveId: null, file: null });
         void logout();
       }}
       onOpenArchive={handleOpenArchive}
