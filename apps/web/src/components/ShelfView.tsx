@@ -371,7 +371,7 @@ export function ShelfView({
             onClick={() => setSelectedCollection('all')}
             className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
               selectedCollection === 'all'
-                ? 'cr-badge-pin border-transparent font-semibold'
+                ? 'cr-btn-primary border-transparent font-semibold shadow-xs'
                 : 'cr-card cr-border cr-muted hover:opacity-90'
             }`}
           >
@@ -386,7 +386,7 @@ export function ShelfView({
                 onClick={() => setSelectedCollection(c.id)}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
                   active
-                    ? 'cr-badge-pin border-transparent font-semibold'
+                    ? 'cr-btn-primary border-transparent font-semibold shadow-xs'
                     : 'cr-card cr-border cr-muted hover:opacity-90'
                 }`}
               >
