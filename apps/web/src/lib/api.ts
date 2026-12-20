@@ -51,6 +51,15 @@ export interface ReadingProgress {
   updated_at: string;
 }
 
+export interface LastRead {
+  archive_id: string;
+  title: string;
+  file_path: string;
+  heading_id: string;
+  scroll_ratio: number;
+  updated_at: string;
+}
+
 export interface ManifestResponse {
   archive: ArchiveListItem & { files: ArchiveFile[] };
   progress: ReadingProgress | null;
@@ -83,7 +92,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function listArchives(tab: 'temp' | 'pinned'): Promise<{ tab: string; items: ArchiveListItem[] }> {
+export function listArchives(tab: 'temp' | 'pinned'): Promise<{ tab: string; items: ArchiveListItem[]; last_read?: LastRead | null }> {
   return apiFetch(`/api/archives?tab=${tab}`);
 }
 
@@ -132,9 +141,11 @@ export function saveProgress(
   filePath: string,
   headingId: string,
   scrollRatio: number,
-): Promise<{ status: string }> {
+  options?: { keepalive?: boolean },
+): Promise<{ status: string; updated_at?: string }> {
   return apiFetch(`/api/archives/${encodeURIComponent(id)}/progress`, {
     method: 'PUT',
+    keepalive: options?.keepalive,
     body: JSON.stringify({
       file_path: filePath,
       heading_id: headingId,

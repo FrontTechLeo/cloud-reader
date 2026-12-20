@@ -258,7 +258,22 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 			RemainingSeconds: RemainingSeconds(a.ExpiresAt, now),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tab": tab, "items": items})
+	var lastRead *LastRead
+	lr, lrErr := s.store.GetLastRead(r.Context(), uid)
+	if lrErr != nil {
+		log.Printf("get last read uid=%s: %v", uid, lrErr)
+	} else if lr != nil && lr.ArchiveID != "" {
+		if a, err := s.loadOwnedArchive(r.Context(), uid, lr.ArchiveID, true); err == nil {
+			lr.Title = a.Title
+			lastRead = lr
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tab":       tab,
+		"items":     items,
+		"last_read": lastRead,
+	})
 }
 
 func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
@@ -510,7 +525,17 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to save progress")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "saved"})
+	if err := s.store.UpsertLastRead(r.Context(), uid, &LastRead{
+		ArchiveID:   id,
+		Title:       a.Title,
+		FilePath:    cleanPath,
+		HeadingID:   req.HeadingID,
+		ScrollRatio: req.ScrollRatio,
+		UpdatedAt:   existing.UpdatedAt,
+	}); err != nil {
+		log.Printf("upsert last read %s: %v", id, err)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "saved", "updated_at": existing.UpdatedAt})
 }
 
 func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -527,6 +552,9 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		log.Printf("delete archive %s: %v", id, err)
 		writeError(w, http.StatusInternalServerError, "failed to delete archive")
 		return
+	}
+	if err := s.store.DeleteLastReadIfArchive(r.Context(), uid, id); err != nil {
+		log.Printf("delete last read %s: %v", id, err)
 	}
 
 	s.signer.InvalidatePrefix(a.GCSPrefix)

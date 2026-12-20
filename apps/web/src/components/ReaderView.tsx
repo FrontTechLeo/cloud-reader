@@ -29,7 +29,16 @@ import {
   unpinArchive,
   type ArchiveFile,
   type ManifestResponse,
+  type ReadingPosition,
 } from '../lib/api';
+import {
+  clearLocalLastRead,
+  getLocalArchiveProgress,
+  getProgressPercent,
+  mergeArchiveProgress,
+  removeLocalArchiveProgress,
+  saveLocalArchiveProgress,
+} from '../lib/readingProgress';
 import { formatRemaining, isExternalHref, resolveRelativePath } from '../lib/paths';
 import {
   FONT_STACKS,
@@ -112,6 +121,7 @@ export function ReaderView({
   const [isOffline, setIsOffline] = useState(false);
   const [offlineCaching, setOfflineCaching] = useState(false);
   const [offlineProgress, setOfflineProgress] = useState('');
+  const [restoreToast, setRestoreToast] = useState<string | null>(null);
   const offlineTextsRef = useRef<Record<string, string>>({});
   const objectUrlsRef = useRef<string[]>([]);
 
@@ -120,6 +130,17 @@ export function ReaderView({
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const settingsPopoverRef = useRef<HTMLDivElement>(null);
   const progressTimerRef = useRef<number | null>(null);
+  const localProgressTimerRef = useRef<number | null>(null);
+  const restoreToastTimerRef = useRef<number | null>(null);
+  const restoreRetryTimerRef = useRef<number | null>(null);
+  const isRestoringRef = useRef(false);
+  const userScrolledRef = useRef(false);
+  const restoredFileKeyRef = useRef('');
+  const positionsRef = useRef<Record<string, ReadingPosition>>({});
+  const currentFileRef = useRef('');
+  const archiveTitleRef = useRef('');
+  const docLoadedRef = useRef(false);
+  const dirtyProgressRef = useRef(false);
   const assetUrlsRef = useRef<Record<string, string>>({});
   const attemptedSignRef = useRef<Set<string>>(new Set());
 
@@ -130,14 +151,107 @@ export function ReaderView({
   }, [assetUrls]);
 
   useEffect(() => {
-    return () => {
+    currentFileRef.current = currentFile;
+  }, [currentFile]);
+
+  useEffect(() => {
+    archiveTitleRef.current = manifest?.archive.title || '';
+  }, [manifest]);
+
+  const computeScrollState = useCallback((): { headingId: string; ratio: number } => {
+    const el = scrollRef.current;
+    let ratio = 0;
+    if (el) {
+      const maxScroll = el.scrollHeight - el.clientHeight;
+      ratio = maxScroll > 0 ? Math.min(1, Math.max(0, el.scrollTop / maxScroll)) : 0;
+    }
+    let headingId = '';
+    if (articleRef.current && el) {
+      const containerTop = el.getBoundingClientRect().top + 96;
+      const nodes = articleRef.current.querySelectorAll('h1[id], h2[id], h3[id]');
+      for (const node of nodes) {
+        if (node.getBoundingClientRect().top <= containerTop) {
+          headingId = node.id;
+        } else {
+          break;
+        }
+      }
+    }
+    return { headingId, ratio };
+  }, []);
+
+  const persistProgressNow = useCallback(
+    (filePath: string, headingId: string, ratio: number, keepalive = false) => {
+      if (!filePath) return;
+      const ts = new Date().toISOString();
+      positionsRef.current = {
+        ...positionsRef.current,
+        [filePath]: { heading_id: headingId, scroll_ratio: ratio },
+      };
+      saveLocalArchiveProgress(archiveId, archiveTitleRef.current, filePath, headingId, ratio, ts);
+      dirtyProgressRef.current = false;
+      void saveProgress(archiveId, filePath, headingId, ratio, { keepalive }).catch(() => {});
+    },
+    [archiveId],
+  );
+
+  const flushCurrentProgress = useCallback(
+    (keepalive = false) => {
       if (progressTimerRef.current !== null) {
         window.clearTimeout(progressTimerRef.current);
+        progressTimerRef.current = null;
+      }
+      if (localProgressTimerRef.current !== null) {
+        window.clearTimeout(localProgressTimerRef.current);
+        localProgressTimerRef.current = null;
+      }
+      const file = currentFileRef.current;
+      if (!file || !docLoadedRef.current || !dirtyProgressRef.current) return;
+      const { headingId, ratio } = computeScrollState();
+      persistProgressNow(file, headingId, ratio, keepalive);
+    },
+    [computeScrollState, persistProgressNow],
+  );
+
+  const switchFile = useCallback(
+    (nextPath: string) => {
+      if (!nextPath || nextPath === currentFileRef.current) return;
+      flushCurrentProgress(true);
+      restoredFileKeyRef.current = '';
+      userScrolledRef.current = false;
+      docLoadedRef.current = false;
+      setCurrentFile(nextPath);
+      const saved = positionsRef.current[nextPath];
+      persistProgressNow(nextPath, saved?.heading_id || '', saved?.scroll_ratio || 0, true);
+    },
+    [flushCurrentProgress, persistProgressNow],
+  );
+
+  useEffect(() => {
+    function handleVisibility() {
+      if (document.visibilityState === 'hidden') {
+        flushCurrentProgress(true);
+      }
+    }
+    function handlePageHide() {
+      flushCurrentProgress(true);
+    }
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      flushCurrentProgress(true);
+      if (restoreToastTimerRef.current !== null) {
+        window.clearTimeout(restoreToastTimerRef.current);
+      }
+      if (restoreRetryTimerRef.current !== null) {
+        window.clearTimeout(restoreRetryTimerRef.current);
       }
       objectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
       objectUrlsRef.current = [];
     };
-  }, []);
+  }, [flushCurrentProgress]);
 
   // Global Cmd/Ctrl + K shortcut for in-archive search.
   useEffect(() => {
@@ -211,11 +325,32 @@ export function ReaderView({
       }
       const data = await getManifest(archiveId);
       setManifest(data);
+      archiveTitleRef.current = data.archive.title;
       assetUrlsRef.current = data.asset_urls || {};
       attemptedSignRef.current = new Set(Object.keys(data.asset_urls || {}));
       setAssetUrls(data.asset_urls || {});
-      const initial = data.progress?.current_file || data.archive.entry_file;
+      const localProg = getLocalArchiveProgress(archiveId);
+      const merged = mergeArchiveProgress(data.progress, localProg);
+      positionsRef.current = { ...(merged?.positions || {}) };
+      const validMdPaths = new Set(
+        data.archive.files.filter((f) => f.is_md).map((f) => f.path),
+      );
+      const candidate = merged?.current_file || data.archive.entry_file;
+      const initial = validMdPaths.has(candidate) ? candidate : data.archive.entry_file;
       setCurrentFile(initial);
+      const initialPos = positionsRef.current[initial];
+      if (!merged) {
+        persistProgressNow(initial, '', 0, false);
+      } else {
+        saveLocalArchiveProgress(
+          archiveId,
+          data.archive.title,
+          initial,
+          initialPos?.heading_id || '',
+          initialPos?.scroll_ratio || 0,
+          merged.updated_at,
+        );
+      }
     } catch (err) {
       const cached = await getOfflineArchive(archiveId);
       if (cached) {
@@ -231,15 +366,24 @@ export function ReaderView({
         assetUrlsRef.current = blobUrls;
         setAssetUrls(blobUrls);
         setManifest(cached.manifest);
-        setCurrentFile(cached.manifest.progress?.current_file || cached.manifest.archive.entry_file);
+        archiveTitleRef.current = cached.manifest.archive.title;
+        const localProg = getLocalArchiveProgress(archiveId);
+        const merged = mergeArchiveProgress(cached.manifest.progress, localProg);
+        positionsRef.current = { ...(merged?.positions || {}) };
+        setCurrentFile(merged?.current_file || cached.manifest.archive.entry_file);
         setError('当前处于离线模式，正在使用本地缓存阅读');
       } else {
-        setError(err instanceof Error ? err.message : '加载文档包失败');
+        const msg = err instanceof Error ? err.message : '加载文档包失败';
+        if (/404|not found|expired|过期/i.test(msg)) {
+          removeLocalArchiveProgress(archiveId);
+          clearLocalLastRead(archiveId);
+        }
+        setError(msg);
       }
     } finally {
       setLoading(false);
     }
-  }, [archiveId]);
+  }, [archiveId, persistProgressNow]);
 
   useEffect(() => {
     void loadManifest();
@@ -274,7 +418,6 @@ export function ReaderView({
           if (!cancelled) {
             setMarkdown(offlineTextsRef.current[currentFile]);
             setFmExpanded(false);
-            if (scrollRef.current) scrollRef.current.scrollTop = 0;
           }
           return;
         }
@@ -287,7 +430,6 @@ export function ReaderView({
           setMarkdown(text);
           setDocCache((prev) => ({ ...prev, [currentFile]: text }));
           setFmExpanded(false);
-          if (scrollRef.current) scrollRef.current.scrollTop = 0;
         }
       } catch (err) {
         if (!cancelled) {
@@ -377,20 +519,102 @@ export function ReaderView({
     return current;
   }
 
+  // Restore saved reading position (scroll ratio or heading anchor) once per file load.
+  useEffect(() => {
+    if (docLoading || !currentFile || !manifest) return;
+    const key = `${archiveId}:${currentFile}`;
+    if (restoredFileKeyRef.current === key) return;
+    restoredFileKeyRef.current = key;
+    docLoadedRef.current = true;
+    userScrolledRef.current = false;
+
+    const saved = positionsRef.current[currentFile];
+    const applyRestore = (showToast: boolean) => {
+      const el = scrollRef.current;
+      if (!el || userScrolledRef.current) return;
+      isRestoringRef.current = true;
+      const maxScroll = el.scrollHeight - el.clientHeight;
+      let restoredPct = 0;
+      if (saved && saved.scroll_ratio > 0.01 && maxScroll > 0) {
+        el.scrollTop = Math.round(saved.scroll_ratio * maxScroll);
+        restoredPct = getProgressPercent(saved.scroll_ratio);
+      } else if (saved?.heading_id && articleRef.current) {
+        const target = articleRef.current.querySelector(`[id="${CSS.escape(saved.heading_id)}"]`);
+        if (target) {
+          target.scrollIntoView({ behavior: 'auto' });
+          const nextMax = el.scrollHeight - el.clientHeight;
+          restoredPct = nextMax > 0 ? getProgressPercent(el.scrollTop / nextMax) : 0;
+        } else {
+          el.scrollTop = 0;
+        }
+      } else {
+        el.scrollTop = 0;
+      }
+      if (showToast && restoredPct >= 3) {
+        setRestoreToast(`已恢复至上次阅读位置（${restoredPct}%）`);
+        if (restoreToastTimerRef.current !== null) {
+          window.clearTimeout(restoreToastTimerRef.current);
+        }
+        restoreToastTimerRef.current = window.setTimeout(() => {
+          restoreToastTimerRef.current = null;
+          setRestoreToast(null);
+        }, 2200);
+      }
+      window.setTimeout(() => {
+        isRestoringRef.current = false;
+      }, 280);
+    };
+
+    const rafId = window.requestAnimationFrame(() => applyRestore(true));
+    if (restoreRetryTimerRef.current !== null) {
+      window.clearTimeout(restoreRetryTimerRef.current);
+    }
+    if (saved && (saved.scroll_ratio > 0.01 || saved.heading_id)) {
+      restoreRetryTimerRef.current = window.setTimeout(() => {
+        restoreRetryTimerRef.current = null;
+        if (!userScrolledRef.current) applyRestore(false);
+      }, 300);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [archiveId, currentFile, docLoading, manifest, parsed.body]);
+
+  function handleUserScrollStart() {
+    userScrolledRef.current = true;
+    isRestoringRef.current = false;
+  }
+
   function handleScroll() {
     const detected = detectActiveHeading();
     if (detected) setActiveHeading(detected);
-    if (!scrollRef.current || !currentFile) return;
+    if (!scrollRef.current || !currentFile || !docLoadedRef.current || isRestoringRef.current) {
+      return;
+    }
+    dirtyProgressRef.current = true;
+    if (localProgressTimerRef.current === null) {
+      localProgressTimerRef.current = window.setTimeout(() => {
+        localProgressTimerRef.current = null;
+        const { headingId, ratio } = computeScrollState();
+        positionsRef.current = {
+          ...positionsRef.current,
+          [currentFileRef.current]: { heading_id: headingId, scroll_ratio: ratio },
+        };
+        saveLocalArchiveProgress(
+          archiveId,
+          archiveTitleRef.current,
+          currentFileRef.current,
+          headingId,
+          ratio,
+        );
+      }, 250);
+    }
     if (progressTimerRef.current !== null) return;
     progressTimerRef.current = window.setTimeout(() => {
       progressTimerRef.current = null;
-      const el = scrollRef.current;
-      if (!el) return;
-      const maxScroll = el.scrollHeight - el.clientHeight;
-      const ratio = maxScroll > 0 ? el.scrollTop / maxScroll : 0;
-      const headingId = detectActiveHeading();
-      void saveProgress(archiveId, currentFile, headingId, ratio).catch(() => {});
-    }, 2000);
+      const { headingId, ratio } = computeScrollState();
+      persistProgressNow(currentFileRef.current, headingId, ratio, false);
+    }, 1500);
   }
 
   async function handleToggleOffline() {
@@ -421,6 +645,7 @@ export function ReaderView({
   async function togglePin() {
     if (!manifest) return;
     try {
+      flushCurrentProgress(true);
       if (manifest.archive.is_pinned) {
         await unpinArchive(archiveId);
       } else {
@@ -461,7 +686,10 @@ export function ReaderView({
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={onBack}
+            onClick={() => {
+              flushCurrentProgress(true);
+              onBack();
+            }}
             className="rounded-lg p-1.5 opacity-80 hover:bg-slate-500/10 hover:opacity-100"
             title="返回书架"
           >
@@ -593,7 +821,7 @@ export function ReaderView({
                   key={f.path}
                   type="button"
                   onClick={() => {
-                    setCurrentFile(f.path);
+                    switchFile(f.path);
                     setSidebarOpen(false);
                   }}
                   className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
@@ -613,6 +841,9 @@ export function ReaderView({
         <main
           ref={scrollRef}
           onScroll={handleScroll}
+          onWheel={handleUserScrollStart}
+          onTouchStart={handleUserScrollStart}
+          onMouseDown={handleUserScrollStart}
           onClick={() => settingsOpen && setSettingsOpen(false)}
           className="min-w-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8 lg:px-12"
         >
@@ -717,7 +948,7 @@ export function ReaderView({
                             href={`#${rel}`}
                             onClick={(e) => {
                               e.preventDefault();
-                              setCurrentFile(rel);
+                              switchFile(rel);
                             }}
                           >
                             {children}
@@ -782,11 +1013,19 @@ export function ReaderView({
         />
       )}
 
+      {restoreToast && (
+        <div
+          className="cr-card cr-border pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2 rounded-full border px-4 py-1.5 text-xs font-medium shadow-lg"
+        >
+          {restoreToast}
+        </div>
+      )}
+
       <SearchModal
         open={searchOpen}
         files={mdFiles.map((f) => f.path)}
         loadedDocs={docCache}
-        onSelectFile={(path) => setCurrentFile(path)}
+        onSelectFile={(path) => switchFile(path)}
         onClose={() => setSearchOpen(false)}
       />
     </div>

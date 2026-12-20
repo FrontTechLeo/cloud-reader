@@ -58,6 +58,15 @@ type ReadingProgress struct {
 	ExpiresAt   *time.Time                 `firestore:"expires_at,omitempty" json:"expires_at,omitempty"`
 }
 
+type LastRead struct {
+	ArchiveID   string    `firestore:"archive_id" json:"archive_id"`
+	Title       string    `firestore:"title" json:"title"`
+	FilePath    string    `firestore:"file_path" json:"file_path"`
+	HeadingID   string    `firestore:"heading_id" json:"heading_id"`
+	ScrollRatio float64   `firestore:"scroll_ratio" json:"scroll_ratio"`
+	UpdatedAt   time.Time `firestore:"updated_at" json:"updated_at"`
+}
+
 type ArchiveStore interface {
 	CreateArchive(ctx context.Context, a *Archive) error
 	GetArchive(ctx context.Context, id string) (*Archive, error)
@@ -67,6 +76,9 @@ type ArchiveStore interface {
 	DeleteArchive(ctx context.Context, uid, id string) error
 	GetProgress(ctx context.Context, uid, archiveID string) (*ReadingProgress, error)
 	UpsertProgress(ctx context.Context, p *ReadingProgress) error
+	GetLastRead(ctx context.Context, uid string) (*LastRead, error)
+	UpsertLastRead(ctx context.Context, uid string, lr *LastRead) error
+	DeleteLastReadIfArchive(ctx context.Context, uid, archiveID string) error
 }
 
 type ObjectStore interface {
@@ -89,6 +101,10 @@ func (s *FirestoreStore) archiveDoc(id string) *firestore.DocumentRef {
 
 func (s *FirestoreStore) progressDoc(uid, archiveID string) *firestore.DocumentRef {
 	return s.client.Collection("reading_progress").Doc(uid + "_" + archiveID)
+}
+
+func (s *FirestoreStore) lastReadDoc(uid string) *firestore.DocumentRef {
+	return s.client.Collection("reading_state").Doc(uid)
 }
 
 func (s *FirestoreStore) CreateArchive(ctx context.Context, a *Archive) error {
@@ -258,6 +274,50 @@ func (s *FirestoreStore) GetProgress(ctx context.Context, uid, archiveID string)
 func (s *FirestoreStore) UpsertProgress(ctx context.Context, p *ReadingProgress) error {
 	_, err := s.progressDoc(p.UID, p.ArchiveID).Set(ctx, p)
 	return err
+}
+
+func (s *FirestoreStore) GetLastRead(ctx context.Context, uid string) (*LastRead, error) {
+	snap, err := s.lastReadDoc(uid).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var lr LastRead
+	if err := snap.DataTo(&lr); err != nil {
+		return nil, err
+	}
+	if lr.ArchiveID == "" {
+		return nil, nil
+	}
+	return &lr, nil
+}
+
+func (s *FirestoreStore) UpsertLastRead(ctx context.Context, uid string, lr *LastRead) error {
+	_, err := s.lastReadDoc(uid).Set(ctx, lr)
+	return err
+}
+
+func (s *FirestoreStore) DeleteLastReadIfArchive(ctx context.Context, uid, archiveID string) error {
+	ref := s.lastReadDoc(uid)
+	return s.client.RunTransaction(ctx, func(_ context.Context, tx *firestore.Transaction) error {
+		snap, err := tx.Get(ref)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return nil
+			}
+			return err
+		}
+		var lr LastRead
+		if err := snap.DataTo(&lr); err != nil {
+			return err
+		}
+		if lr.ArchiveID == archiveID {
+			return tx.Delete(ref)
+		}
+		return nil
+	})
 }
 
 type GCSObjectStore struct {
