@@ -82,17 +82,14 @@ export function CodeBlock({ code, language, dark }: CodeBlockProps) {
         </div>
       </div>
 
-      <div className={`overflow-x-auto ${collapsed ? 'max-h-60 overflow-y-hidden' : ''}`}>
+      <div className={`cr-code-surface overflow-x-auto ${collapsed ? 'max-h-60 overflow-y-hidden' : ''}`}>
         {html ? (
           <div
-            className="shiki-container [&_pre]:m-0 [&_pre]:rounded-none [&_pre]:p-4"
+            className="shiki-container"
             dangerouslySetInnerHTML={{ __html: html }}
           />
         ) : (
-          <pre
-            className="m-0 overflow-x-auto p-4 font-mono text-xs"
-            style={{ backgroundColor: dark ? '#0d1117' : '#f8fafc', color: dark ? '#e6edf3' : '#1f2937' }}
-          >
+          <pre className="m-0 min-w-full w-max p-4 font-mono text-xs">
             <code>{code}</code>
           </pre>
         )}
