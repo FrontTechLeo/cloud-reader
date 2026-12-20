@@ -56,7 +56,7 @@ jobs:
             --memory=256Mi \
             --cpu=1 \
             --concurrency=80 \
-            --set-env-vars="^@^GCP_PROJECT_ID=${{ vars.GCP_PROJECT_ID }}@GCS_BUCKET=${{ vars.GCS_BUCKET }}@ALLOWED_UIDS=${ALLOWED_UIDS}@SIGNER_EMAIL=${{ vars.API_RUNTIME_SA }}@CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS}" \
+            --set-env-vars="^;^GCP_PROJECT_ID=${{ vars.GCP_PROJECT_ID }};GCS_BUCKET=${{ vars.GCS_BUCKET }};ALLOWED_UIDS=${ALLOWED_UIDS};SIGNER_EMAIL=${{ vars.API_RUNTIME_SA }};CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS}" \
             --quiet
 
       - uses: pnpm/action-setup@v4
