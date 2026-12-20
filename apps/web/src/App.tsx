@@ -1,5 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import { getCachedSessionHint, logout, subscribeAuth } from './lib/firebase';
 import { prewarmApi } from './lib/api';
 import {
@@ -15,15 +17,23 @@ const ReaderView = lazy(() =>
   import('./components/ReaderView').then((m) => ({ default: m.ReaderView })),
 );
 
+function readArchiveParam(): string | null {
+  return new URLSearchParams(window.location.search).get('archive') || null;
+}
+
 export function App() {
   const [cachedHint, setCachedHint] = useState(() => getCachedSessionHint());
   const [user, setUser] = useState<User | null>(null);
   const [authResolved, setAuthResolved] = useState(false);
   const [settings, setSettings] = useState<ReaderSettings>(() => loadReaderSettings());
-  const [activeArchiveId, setActiveArchiveId] = useState<string | null>(() => {
-    const param = new URLSearchParams(window.location.search).get('archive');
-    return param || null;
-  });
+  const [activeArchiveId, setActiveArchiveId] = useState<string | null>(() => readArchiveParam());
+  const activeArchiveIdRef = useRef<string | null>(activeArchiveId);
+  const backHandlerRef = useRef<(() => boolean) | null>(null);
+  const navigatingBackRef = useRef(false);
+
+  useEffect(() => {
+    activeArchiveIdRef.current = activeArchiveId;
+  }, [activeArchiveId]);
 
   useEffect(() => {
     applyThemeToDocument(settings.theme);
@@ -37,6 +47,75 @@ export function App() {
       setAuthResolved(true);
     });
   }, []);
+
+  const registerBackHandler = useCallback((handler: (() => boolean) | null) => {
+    backHandlerRef.current = handler;
+  }, []);
+
+  const handleOpenArchive = useCallback((id: string) => {
+    navigatingBackRef.current = false;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('archive') !== id) {
+      url.searchParams.set('archive', id);
+      window.history.pushState({ archiveId: id }, '', url.toString());
+    }
+    setActiveArchiveId(id);
+  }, []);
+
+  const handleBack = useCallback(() => {
+    if (navigatingBackRef.current) return;
+    const state = window.history.state as { archiveId?: string } | null;
+    if (state?.archiveId) {
+      navigatingBackRef.current = true;
+      window.history.back();
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('archive')) {
+      url.searchParams.delete('archive');
+      window.history.replaceState(null, '', url.toString());
+    }
+    setActiveArchiveId(null);
+  }, []);
+
+  // Sync browser/PWA history (edge-swipe back, back button) with active archive state.
+  useEffect(() => {
+    function onPopState() {
+      navigatingBackRef.current = false;
+      setActiveArchiveId(readArchiveParam());
+    }
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Handle Android system edge-swipe / hardware back gesture via Capacitor App plugin.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let removeHandle: { remove: () => Promise<void> } | null = null;
+    CapacitorApp.addListener('backButton', () => {
+      if (backHandlerRef.current?.()) {
+        return;
+      }
+      if (activeArchiveIdRef.current) {
+        handleBack();
+        return;
+      }
+      void CapacitorApp.exitApp();
+    }).then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeHandle = handle;
+      }
+    });
+    return () => {
+      disposed = true;
+      if (removeHandle) {
+        void removeHandle.remove();
+      }
+    };
+  }, [handleBack]);
 
   function handleChangeSettings(next: ReaderSettings) {
     setSettings(next);
@@ -64,7 +143,8 @@ export function App() {
           archiveId={activeArchiveId}
           settings={settings}
           onChangeSettings={handleChangeSettings}
-          onBack={() => setActiveArchiveId(null)}
+          onBack={handleBack}
+          onRegisterBackHandler={registerBackHandler}
         />
       </Suspense>
     );
@@ -77,9 +157,16 @@ export function App() {
       onChangeSettings={handleChangeSettings}
       onLogout={() => {
         setCachedHint(null);
+        if (window.location.search.includes('archive=')) {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('archive');
+          window.history.replaceState(null, '', url.toString());
+        }
+        setActiveArchiveId(null);
         void logout();
       }}
-      onOpenArchive={(id) => setActiveArchiveId(id)}
+      onOpenArchive={handleOpenArchive}
+      onRegisterBackHandler={registerBackHandler}
     />
   );
 }

@@ -58,6 +58,7 @@ interface ReaderViewProps {
   settings: ReaderSettings;
   onChangeSettings: (next: ReaderSettings) => void;
   onBack: () => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 interface HeadingItem {
@@ -90,6 +91,7 @@ export function ReaderView({
   settings,
   onChangeSettings,
   onBack,
+  onRegisterBackHandler,
 }: ReaderViewProps) {
   const [manifest, setManifest] = useState<ManifestResponse | null>(null);
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
@@ -115,6 +117,8 @@ export function ReaderView({
 
   const articleRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const settingsPopoverRef = useRef<HTMLDivElement>(null);
   const progressTimerRef = useRef<number | null>(null);
   const assetUrlsRef = useRef<Record<string, string>>({});
   const attemptedSignRef = useRef<Set<string>>(new Set());
@@ -140,12 +144,61 @@ export function ReaderView({
     function onKey(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setSettingsOpen(false);
         setSearchOpen((v) => !v);
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  // Close typography popover when clicking/tapping anywhere outside the button and popover.
+  useEffect(() => {
+    if (!settingsOpen) return;
+    function handleOutside(e: MouseEvent | TouchEvent) {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (settingsBtnRef.current?.contains(target)) return;
+      if (settingsPopoverRef.current?.contains(target)) return;
+      setSettingsOpen(false);
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') setSettingsOpen(false);
+    }
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [settingsOpen]);
+
+  // Let Android hardware / edge-swipe back dismiss in-reader overlays before leaving the reader.
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    onRegisterBackHandler(() => {
+      if (lightboxIdx !== null) {
+        setLightboxIdx(null);
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        return true;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return true;
+      }
+      if (sidebarOpen) {
+        setSidebarOpen(false);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [onRegisterBackHandler, lightboxIdx, searchOpen, settingsOpen, sidebarOpen]);
 
   const loadManifest = useCallback(async () => {
     setLoading(true);
@@ -404,7 +457,7 @@ export function ReaderView({
 
   return (
     <div className="cr-reader-surface safe-area-pad flex h-screen flex-col">
-      <header className="cr-header flex h-13 shrink-0 items-center justify-between border-b px-3 backdrop-blur-md sm:px-4">
+      <header className="cr-header relative z-30 flex h-13 shrink-0 items-center justify-between border-b px-3 backdrop-blur-md sm:px-4">
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
@@ -416,7 +469,10 @@ export function ReaderView({
           </button>
           <button
             type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
+            onClick={() => {
+              setSettingsOpen(false);
+              setSidebarOpen((v) => !v);
+            }}
             className="rounded-lg p-1.5 opacity-80 hover:bg-slate-500/10 lg:hidden"
             title="目录"
           >
@@ -429,7 +485,10 @@ export function ReaderView({
         <div className="relative flex shrink-0 items-center gap-1.5 sm:gap-2">
           <button
             type="button"
-            onClick={() => setSearchOpen(true)}
+            onClick={() => {
+              setSettingsOpen(false);
+              setSearchOpen(true);
+            }}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-400/30 px-2 py-1.5 text-xs hover:bg-slate-500/10"
             title="包内搜索 (Ctrl/Cmd + K)"
           >
@@ -438,9 +497,14 @@ export function ReaderView({
           </button>
 
           <button
+            ref={settingsBtnRef}
             type="button"
+            aria-expanded={settingsOpen}
+            aria-label="主题与排版"
             onClick={() => setSettingsOpen((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-400/30 px-2 py-1.5 text-xs hover:bg-slate-500/10"
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs hover:bg-slate-500/10 ${
+              settingsOpen ? 'cr-badge-pin border-transparent' : 'border-slate-400/30'
+            }`}
             title="主题与排版"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -448,7 +512,11 @@ export function ReaderView({
           </button>
 
           {settingsOpen && (
-            <div className="absolute right-0 top-10 z-40">
+            <div
+              ref={settingsPopoverRef}
+              className="pointer-events-auto absolute right-0 top-10 z-50"
+              onClick={(e) => e.stopPropagation()}
+            >
               <TypographyPopover settings={settings} onChange={onChangeSettings} />
             </div>
           )}
@@ -496,13 +564,13 @@ export function ReaderView({
       <div className="relative flex min-h-0 flex-1">
         {sidebarOpen && (
           <div
-            className="fixed inset-0 z-20 bg-black/40 lg:hidden"
+            className="fixed inset-0 z-40 bg-black/40 lg:hidden"
             onClick={() => setSidebarOpen(false)}
           />
         )}
         <aside
           className={`${
-            sidebarOpen ? 'fixed inset-y-0 left-0 z-30 flex' : 'hidden'
+            sidebarOpen ? 'fixed inset-y-0 left-0 z-50 flex' : 'hidden'
           } cr-sidebar w-72 shrink-0 flex-col border-r lg:static lg:flex`}
         >
           <div className="cr-border flex items-center justify-between border-b px-3 py-2.5 lg:py-2">
@@ -684,6 +752,11 @@ export function ReaderView({
                 >
                   <a
                     href={`#${h.id}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      document.getElementById(h.id)?.scrollIntoView({ behavior: 'smooth' });
+                      setActiveHeading(h.id);
+                    }}
                     className={`block truncate transition ${
                       activeHeading === h.id
                         ? 'font-semibold'
