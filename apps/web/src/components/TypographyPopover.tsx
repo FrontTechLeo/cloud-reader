@@ -25,7 +25,7 @@ const FONTS: Array<{ value: FontFamily; label: string }> = [
 
 export function TypographyPopover({ settings, onChange }: TypographyPopoverProps) {
   return (
-    <div className="cr-card cr-border w-72 space-y-4 rounded-2xl border p-4 text-xs shadow-xl">
+    <div className="cr-card cr-border max-h-[calc(100vh-5rem)] w-72 max-w-[calc(100vw-1.5rem)] space-y-4 overflow-y-auto rounded-2xl border p-4 text-xs shadow-xl">
       <div>
         <div className="cr-muted mb-2 font-semibold">主题风格</div>
         <div className="grid grid-cols-2 gap-1.5">

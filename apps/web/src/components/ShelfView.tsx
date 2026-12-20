@@ -51,6 +51,7 @@ interface ShelfViewProps {
   onChangeSettings: (next: ReaderSettings) => void;
   onLogout: () => void;
   onOpenArchive: (id: string) => void;
+  onRegisterBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 export function ShelfView({
@@ -59,6 +60,7 @@ export function ShelfView({
   onChangeSettings,
   onLogout,
   onOpenArchive,
+  onRegisterBackHandler,
 }: ShelfViewProps) {
   const [tab, setTab] = useState<'temp' | 'pinned'>('temp');
   const [items, setItems] = useState<ArchiveListItem[]>(() => readShelfCache('temp') || []);
@@ -94,6 +96,18 @@ export function ShelfView({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!onRegisterBackHandler) return;
+    onRegisterBackHandler(() => {
+      if (themeMenuOpen) {
+        setThemeMenuOpen(false);
+        return true;
+      }
+      return false;
+    });
+    return () => onRegisterBackHandler(null);
+  }, [onRegisterBackHandler, themeMenuOpen]);
 
   async function handleTogglePin(item: ArchiveListItem) {
     setBusyId(item.id);
