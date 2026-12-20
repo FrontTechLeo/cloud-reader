@@ -6,7 +6,8 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Download, RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { downloadImageFromUrl, inferImageFilename } from '../lib/download';
 
 export interface LightboxImage {
   src: string;
@@ -136,6 +137,8 @@ export function ImageLightbox({ images, index, onChangeIndex, onClose }: ImageLi
   const [chromeVisible, setChromeVisible] = useState(true);
   const [hintVisible, setHintVisible] = useState(true);
   const [pulling, setPulling] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -693,6 +696,31 @@ export function ImageLightbox({ images, index, onChangeIndex, onClose }: ImageLi
             title="重置缩放 (0)"
           >
             <RotateCcw className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={() => {
+              if (!current || downloading) return;
+              setDownloading(true);
+              const fname = inferImageFilename(current.src, current.alt, index);
+              void downloadImageFromUrl(current.src, fname)
+                .then((outcome) => {
+                  if (outcome === 'downloaded' || outcome === 'shared') {
+                    setDownloaded(true);
+                    window.setTimeout(() => setDownloaded(false), 1800);
+                  }
+                })
+                .catch(() => {
+                  // silently ignore transient fetch errors
+                })
+                .finally(() => setDownloading(false));
+            }}
+            className="rounded-lg bg-white/15 p-2 backdrop-blur-xs hover:bg-white/25 disabled:opacity-40"
+            title="保存原图"
+            aria-label="保存原图"
+          >
+            {downloaded ? <Check className="h-4 w-4 text-emerald-400" /> : <Download className="h-4 w-4" />}
           </button>
           <button
             type="button"
