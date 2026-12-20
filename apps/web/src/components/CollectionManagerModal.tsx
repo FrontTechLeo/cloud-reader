@@ -128,7 +128,7 @@ export function CollectionManagerModal({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void handleCreate();
                 }}
-                placeholder="新集合名称（如：Go 学习、项目文档）"
+                placeholder="新集合名称（如 Go 学习）"
                 className="cr-input min-w-0 flex-1 rounded-xl border px-3 py-2 text-xs outline-none"
               />
               <button
