@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowRight,
   BookOpen,
   Clock,
   LogOut,
@@ -15,7 +16,17 @@ import {
   pinArchive,
   unpinArchive,
   type ArchiveListItem,
+  type LastRead,
 } from '../lib/api';
+import {
+  formatRelativeTime,
+  getLocalArchiveProgress,
+  getLocalLastRead,
+  getProgressPercent,
+  pickNewerLastRead,
+  removeLocalArchiveProgress,
+  saveLocalLastRead,
+} from '../lib/readingProgress';
 import { formatBytes, formatRemaining } from '../lib/paths';
 import {
   ALL_THEMES,
@@ -69,6 +80,7 @@ export function ShelfView({
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [lastRead, setLastRead] = useState<LastRead | null>(() => getLocalLastRead());
 
   const load = useCallback(async (showSkeleton = false) => {
     const cached = readShelfCache(tab);
@@ -85,6 +97,11 @@ export function ShelfView({
       const next = res.items || [];
       setItems(next);
       writeShelfCache(tab, next);
+      const mergedLast = pickNewerLastRead(res.last_read, getLocalLastRead());
+      setLastRead(mergedLast);
+      if (mergedLast) {
+        saveLocalLastRead(mergedLast);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载书架失败');
     } finally {
@@ -130,6 +147,8 @@ export function ShelfView({
     setBusyId(item.id);
     try {
       await deleteArchive(item.id);
+      removeLocalArchiveProgress(item.id);
+      setLastRead(getLocalLastRead());
       await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '删除失败');
@@ -208,6 +227,51 @@ export function ShelfView({
         className="mx-auto max-w-6xl px-4 py-6 sm:px-6"
         onClick={() => themeMenuOpen && setThemeMenuOpen(false)}
       >
+        {lastRead && (() => {
+          const pct = getProgressPercent(lastRead.scroll_ratio);
+          const relTime = formatRelativeTime(lastRead.updated_at);
+          return (
+            <button
+              type="button"
+              onClick={() => onOpenArchive(lastRead.archive_id)}
+              className="cr-card cr-border mb-5 flex w-full flex-col gap-3 rounded-2xl border p-4 text-left shadow-xs transition hover:shadow-md sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="cr-badge-pin inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold">
+                    <BookOpen className="h-3 w-3" /> 继续阅读
+                  </span>
+                  {relTime && <span className="cr-muted">{relTime}</span>}
+                </div>
+                <div className="mt-1.5 truncate text-base font-bold">
+                  {lastRead.title || '未命名文档包'}
+                </div>
+                <div className="cr-muted mt-0.5 truncate text-xs">
+                  上次阅读：{lastRead.file_path}
+                </div>
+                <div className="mt-2.5 flex items-center gap-2.5">
+                  <div className="cr-sidebar h-1.5 flex-1 overflow-hidden rounded-full">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${pct}%`,
+                        backgroundColor: 'var(--cr-primary)',
+                      }}
+                    />
+                  </div>
+                  <span className="cr-muted shrink-0 text-xs font-medium tabular-nums">
+                    {pct}%
+                  </span>
+                </div>
+              </div>
+              <span className="cr-btn-primary inline-flex shrink-0 items-center justify-center gap-1 rounded-full px-4 py-2 text-xs font-semibold sm:text-sm">
+                继续阅读
+                <ArrowRight className="h-4 w-4" />
+              </span>
+            </button>
+          );
+        })()}
+
         <UploadPanel
           onUploaded={(archiveId) => {
             setTab('temp');
@@ -266,7 +330,12 @@ export function ShelfView({
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((item) => (
+            {items.map((item) => {
+              const localProg = getLocalArchiveProgress(item.id);
+              const savedFile = localProg?.current_file;
+              const savedPos = savedFile ? localProg?.positions[savedFile] : undefined;
+              const savedPct = savedPos ? getProgressPercent(savedPos.scroll_ratio) : 0;
+              return (
               <div
                 key={item.id}
                 className="cr-card cr-border flex flex-col justify-between rounded-2xl border p-4 shadow-xs transition hover:shadow-md"
@@ -278,7 +347,9 @@ export function ShelfView({
                 >
                   <h3 className="line-clamp-1 text-base font-bold">{item.title}</h3>
                   <p className="cr-muted mt-1 line-clamp-1 text-xs">
-                    入口：{item.entry_file}
+                    {savedFile
+                      ? `上次：${savedFile}${savedPct > 0 ? ` · ${savedPct}%` : ''}`
+                      : `入口：${item.entry_file}`}
                   </p>
                   <div className="cr-muted mt-3 flex flex-wrap items-center gap-2 text-xs">
                     <span>{item.file_count} 个文件</span>
@@ -330,7 +401,8 @@ export function ShelfView({
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </main>

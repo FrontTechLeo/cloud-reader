@@ -56,12 +56,14 @@ func (f *fakeSigner) InvalidatePrefix(prefix string) {
 type memStore struct {
 	archives map[string]*Archive
 	progress map[string]*ReadingProgress
+	lastRead map[string]*LastRead
 }
 
 func newMemStore() *memStore {
 	return &memStore{
 		archives: map[string]*Archive{},
 		progress: map[string]*ReadingProgress{},
+		lastRead: map[string]*LastRead{},
 	}
 }
 
@@ -144,6 +146,28 @@ func (m *memStore) GetProgress(_ context.Context, uid, id string) (*ReadingProgr
 func (m *memStore) UpsertProgress(_ context.Context, p *ReadingProgress) error {
 	cp := *p
 	m.progress[p.UID+"_"+p.ArchiveID] = &cp
+	return nil
+}
+
+func (m *memStore) GetLastRead(_ context.Context, uid string) (*LastRead, error) {
+	lr, ok := m.lastRead[uid]
+	if !ok {
+		return nil, nil
+	}
+	cp := *lr
+	return &cp, nil
+}
+
+func (m *memStore) UpsertLastRead(_ context.Context, uid string, lr *LastRead) error {
+	cp := *lr
+	m.lastRead[uid] = &cp
+	return nil
+}
+
+func (m *memStore) DeleteLastReadIfArchive(_ context.Context, uid, archiveID string) error {
+	if lr, ok := m.lastRead[uid]; ok && lr.ArchiveID == archiveID {
+		delete(m.lastRead, uid)
+	}
 	return nil
 }
 
@@ -317,5 +341,111 @@ func TestSignerCacheAndInvalidate(t *testing.T) {
 	}
 	if _, ok := s.getCached("temp/xyz/README.md", now); !ok {
 		t.Fatal("expected unrelated prefix entry to remain cached")
+	}
+}
+
+func TestLastReadTrackingLifecycle(t *testing.T) {
+	store := newMemStore()
+	objs := &fakeObjects{existing: map[string]bool{}}
+	signer := &fakeSigner{}
+	cfg := Config{
+		ProjectID:          "test-proj",
+		GCSBucket:          "test-bucket",
+		SignerEmail:        "signer@test.iam.gserviceaccount.com",
+		AllowedUIDs:        map[string]struct{}{"u1": {}},
+		CORSAllowedOrigins: []string{"https://example.com"},
+		MaxFiles:           500,
+		MaxTotalBytes:      100 * 1024 * 1024,
+		MaxFileBytes:       20 * 1024 * 1024,
+		InitPerHour:        30,
+		InitBurst:          10,
+		SignMaxInline:      150,
+		TTLDays:            7,
+	}
+	verifier := &fakeVerifier{tokens: map[string]string{"good": "u1"}}
+	srv := NewServer(cfg, store, objs, signer, verifier)
+	now := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
+	srv.nowFn = func() time.Time { return now }
+	router := srv.Router()
+
+	exp := now.Add(7 * 24 * time.Hour)
+	_ = store.CreateArchive(context.Background(), &Archive{
+		ID: "a1", UID: "u1", Status: "ready", Title: "Book One", EntryFile: "README.md",
+		GCSPrefix: "temp/a1/", ExpiresAt: &exp, CreatedAt: now,
+		Files: []ArchiveFile{{Path: "README.md", Size: 10, IsMD: true}, {Path: "ch2.md", Size: 20, IsMD: true}},
+	})
+	_ = store.CreateArchive(context.Background(), &Archive{
+		ID: "a2", UID: "u1", Status: "ready", Title: "Book Two", EntryFile: "intro.md",
+		GCSPrefix: "temp/a2/", ExpiresAt: &exp, CreatedAt: now,
+		Files: []ArchiveFile{{Path: "intro.md", Size: 10, IsMD: true}},
+	})
+
+	// Save progress on a1 -> last_read points to a1/ch2.md.
+	req := httptest.NewRequest(http.MethodPut, "/api/archives/a1/progress", bytes.NewBufferString(`{"file_path":"ch2.md","heading_id":"sec-3","scroll_ratio":0.64}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 progress a1, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// List returns last_read for a1 even on pinned tab.
+	req = httptest.NewRequest(http.MethodGet, "/api/archives?tab=pinned", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	var listResp struct {
+		LastRead *LastRead `json:"last_read"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.LastRead == nil || listResp.LastRead.ArchiveID != "a1" || listResp.LastRead.FilePath != "ch2.md" || listResp.LastRead.HeadingID != "sec-3" || listResp.LastRead.ScrollRatio != 0.64 {
+		t.Fatalf("unexpected last_read: %+v", listResp.LastRead)
+	}
+
+	// Save progress on a2 -> last_read moves to a2.
+	now = now.Add(time.Minute)
+	req = httptest.NewRequest(http.MethodPut, "/api/archives/a2/progress", bytes.NewBufferString(`{"file_path":"intro.md","heading_id":"top","scroll_ratio":0.25}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 progress a2, got %d", rec.Code)
+	}
+
+	// Deleting a2 clears last_read.
+	req = httptest.NewRequest(http.MethodDelete, "/api/archives/a2", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 delete a2, got %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/archives?tab=temp", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	listResp.LastRead = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.LastRead != nil {
+		t.Fatalf("expected nil last_read after deleting a2, got %+v", listResp.LastRead)
+	}
+
+	// Expired archive is omitted from list last_read.
+	_ = store.UpsertLastRead(context.Background(), "u1", &LastRead{ArchiveID: "a1", Title: "Book One", FilePath: "ch2.md", UpdatedAt: now})
+	now = exp.Add(time.Second)
+	req = httptest.NewRequest(http.MethodGet, "/api/archives?tab=temp", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	listResp.LastRead = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	if listResp.LastRead != nil {
+		t.Fatalf("expected nil last_read for expired archive, got %+v", listResp.LastRead)
 	}
 }
