@@ -45,12 +45,35 @@ import { CollectionManagerModal } from './CollectionManagerModal';
 
 const SHELF_CACHE_PREFIX = 'cloud-reader:shelf-cache:v1:';
 const COLLECTIONS_CACHE_KEY = 'cloud-reader:collections:v1';
+const SHELF_FILTER_KEY = 'cloud-reader:shelf-filter:v1';
 const FALLBACK_DEFAULT_COLLECTION: Collection = {
   id: DEFAULT_COLLECTION_ID,
   uid: '',
   name: '默认',
   description: '未指定集合的文档默认保存在这里',
 };
+
+function readShelfFilter(): { tab: 'temp' | 'pinned'; collection: string } {
+  try {
+    const raw = window.localStorage.getItem(SHELF_FILTER_KEY);
+    if (!raw) return { tab: 'temp', collection: 'all' };
+    const parsed = JSON.parse(raw) as { tab?: string; collection?: string };
+    return {
+      tab: parsed.tab === 'pinned' ? 'pinned' : 'temp',
+      collection: typeof parsed.collection === 'string' && parsed.collection ? parsed.collection : 'all',
+    };
+  } catch {
+    return { tab: 'temp', collection: 'all' };
+  }
+}
+
+function writeShelfFilter(tab: 'temp' | 'pinned', collection: string): void {
+  try {
+    window.localStorage.setItem(SHELF_FILTER_KEY, JSON.stringify({ tab, collection }));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readCollectionsCache(): Collection[] {
   try {
@@ -107,17 +130,41 @@ export function ShelfView({
   onOpenArchive,
   onRegisterBackHandler,
 }: ShelfViewProps) {
-  const [tab, setTab] = useState<'temp' | 'pinned'>('temp');
-  const [items, setItems] = useState<ArchiveListItem[]>(() => readShelfCache('temp') || []);
-  const [loading, setLoading] = useState(() => readShelfCache('temp') === null);
+  const initialFilter = useMemo(() => readShelfFilter(), []);
+  const [tab, setTab] = useState<'temp' | 'pinned'>(initialFilter.tab);
+  const [items, setItems] = useState<ArchiveListItem[]>(() => readShelfCache(initialFilter.tab) || []);
+  const [otherTabCount, setOtherTabCount] = useState<number | null>(() => {
+    const other = initialFilter.tab === 'temp' ? 'pinned' : 'temp';
+    const cached = readShelfCache(other);
+    return cached ? cached.length : null;
+  });
+  const [loading, setLoading] = useState(() => readShelfCache(initialFilter.tab) === null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [collectionModalOpen, setCollectionModalOpen] = useState(false);
   const [collections, setCollections] = useState<Collection[]>(() => readCollectionsCache());
-  const [selectedCollection, setSelectedCollection] = useState<string>('all');
+  const [selectedCollection, setSelectedCollection] = useState<string>(initialFilter.collection);
   const [lastRead, setLastRead] = useState<LastRead | null>(() => getLocalLastRead());
+
+  useEffect(() => {
+    writeShelfFilter(tab, selectedCollection);
+  }, [tab, selectedCollection]);
+
+  const loadOtherTabCount = useCallback(async () => {
+    const other = tab === 'temp' ? 'pinned' : 'temp';
+    const cached = readShelfCache(other);
+    if (cached) setOtherTabCount(cached.length);
+    try {
+      const res = await listArchives(other);
+      const next = res.items || [];
+      writeShelfCache(other, next);
+      setOtherTabCount(next.length);
+    } catch {
+      // keep cached count on transient errors
+    }
+  }, [tab]);
 
   const loadCollections = useCallback(async () => {
     try {
@@ -125,6 +172,9 @@ export function ShelfView({
       const next = res.items?.length ? res.items : [FALLBACK_DEFAULT_COLLECTION];
       setCollections(next);
       writeCollectionsCache(next);
+      setSelectedCollection((cur) =>
+        cur === 'all' || next.some((c) => c.id === cur) ? cur : 'all',
+      );
     } catch {
       // keep cached collections on transient errors
     }
@@ -160,7 +210,8 @@ export function ShelfView({
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadOtherTabCount();
+  }, [load, loadOtherTabCount]);
 
   useEffect(() => {
     void loadCollections();
@@ -181,6 +232,18 @@ export function ShelfView({
     });
     return () => onRegisterBackHandler(null);
   }, [onRegisterBackHandler, collectionModalOpen, themeMenuOpen]);
+
+  const collectionCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const item of items) {
+      const cid = item.collection_id || DEFAULT_COLLECTION_ID;
+      map[cid] = (map[cid] || 0) + 1;
+    }
+    return map;
+  }, [items]);
+
+  const tempCount = tab === 'temp' ? items.length : otherTabCount;
+  const pinnedCount = tab === 'pinned' ? items.length : otherTabCount;
 
   const filteredItems = useMemo(() => {
     if (selectedCollection === 'all') return items;
@@ -217,6 +280,7 @@ export function ShelfView({
         await pinArchive(item.id);
       }
       await load(true);
+      void loadOtherTabCount();
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败');
     } finally {
@@ -365,77 +429,113 @@ export function ShelfView({
           }}
         />
 
-        <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-1">
-          <button
-            type="button"
-            onClick={() => setSelectedCollection('all')}
-            className={`shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition ${
-              selectedCollection === 'all'
-                ? 'cr-btn-primary border-transparent font-semibold shadow-xs'
-                : 'cr-card cr-border cr-muted hover:opacity-90'
-            }`}
-          >
-            全部
-          </button>
-          {collections.map((c) => {
-            const active = selectedCollection === c.id;
-            return (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => setSelectedCollection(c.id)}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                  active
-                    ? 'cr-btn-primary border-transparent font-semibold shadow-xs'
-                    : 'cr-card cr-border cr-muted hover:opacity-90'
-                }`}
-              >
-                <Folder className="h-3 w-3" />
-                {c.name}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setCollectionModalOpen(true)}
-            className="cr-card cr-border inline-flex shrink-0 items-center gap-1 rounded-full border border-dashed px-3 py-1 text-xs font-medium hover:opacity-90"
-          >
-            <FolderCog className="h-3 w-3" />
-            管理集合
-          </button>
-        </div>
-
-        <div className="mb-4 flex items-center justify-between">
-          <div className="cr-sidebar cr-border inline-flex rounded-full border p-1">
+        <div className="cr-border mb-2.5 flex items-center justify-between border-b">
+          <div className="flex items-center gap-5" role="tablist" aria-label="文档分类">
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'temp'}
               onClick={() => setTab('temp')}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
-                tab === 'temp' ? 'cr-btn-primary shadow-xs' : 'cr-muted'
+              className={`relative inline-flex items-center gap-1.5 px-0.5 pt-1 pb-2.5 text-sm font-semibold transition ${
+                tab === 'temp' ? '' : 'cr-muted hover:opacity-85'
               }`}
             >
               临时暂存
+              {tempCount !== null && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium tabular-nums ${
+                    tab === 'temp' ? 'cr-badge-pin' : 'cr-badge-temp'
+                  }`}
+                >
+                  {tempCount}
+                </span>
+              )}
+              {tab === 'temp' && (
+                <span className="cr-tab-indicator absolute right-0 -bottom-px left-0 h-0.5 rounded-full" />
+              )}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={tab === 'pinned'}
               onClick={() => setTab('pinned')}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition sm:text-sm ${
-                tab === 'pinned' ? 'cr-btn-primary shadow-xs' : 'cr-muted'
+              className={`relative inline-flex items-center gap-1.5 px-0.5 pt-1 pb-2.5 text-sm font-semibold transition ${
+                tab === 'pinned' ? '' : 'cr-muted hover:opacity-85'
               }`}
             >
               永久收藏
+              {pinnedCount !== null && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] leading-none font-medium tabular-nums ${
+                    tab === 'pinned' ? 'cr-badge-pin' : 'cr-badge-temp'
+                  }`}
+                >
+                  {pinnedCount}
+                </span>
+              )}
+              {tab === 'pinned' && (
+                <span className="cr-tab-indicator absolute right-0 -bottom-px left-0 h-0.5 rounded-full" />
+              )}
             </button>
           </div>
           <button
             type="button"
             onClick={() => {
               void load(false);
+              void loadOtherTabCount();
               void loadCollections();
             }}
-            className="cr-card cr-border inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs hover:opacity-90"
+            className="cr-muted cr-hover-soft mb-1 inline-flex h-8 w-8 items-center justify-center rounded-lg transition"
+            title="刷新"
+            aria-label="刷新书架"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading || refreshing ? 'animate-spin' : ''}`} />
-            刷新
+            <RefreshCw className={`h-4 w-4 ${loading || refreshing ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+
+        <div className="mb-4 flex items-center gap-2">
+          <div className="cr-no-scrollbar cr-fade-right flex flex-1 items-center gap-1.5 overflow-x-auto pr-4">
+            <button
+              type="button"
+              onClick={() => setSelectedCollection('all')}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition ${
+                selectedCollection === 'all'
+                  ? 'cr-col-chip-active font-semibold'
+                  : 'cr-muted cr-hover-soft border-transparent'
+              }`}
+            >
+              全部
+              <span className="text-[10px] tabular-nums opacity-75">{items.length}</span>
+            </button>
+            {collections.map((c) => {
+              const active = selectedCollection === c.id;
+              const count = collectionCounts[c.id] || 0;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSelectedCollection(c.id)}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition ${
+                    active
+                      ? 'cr-col-chip-active font-semibold'
+                      : 'cr-muted cr-hover-soft border-transparent'
+                  }`}
+                >
+                  <Folder className="h-3 w-3" />
+                  {c.name}
+                  <span className="text-[10px] tabular-nums opacity-75">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => setCollectionModalOpen(true)}
+            className="cr-card cr-border cr-muted inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition hover:opacity-90"
+            title="管理集合"
+          >
+            <FolderCog className="h-3.5 w-3.5" />
+            管理
           </button>
         </div>
 
@@ -453,11 +553,22 @@ export function ShelfView({
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="cr-card cr-border cr-muted rounded-2xl border border-dashed p-12 text-center text-sm">
-            {selectedCollection !== 'all'
-              ? '当前集合下暂无文档包，可切换其他集合或上传至此集合。'
-              : tab === 'temp'
-                ? '暂无临时文档包，拖入文件夹或 .zip 开始阅读吧。'
-                : '暂无永久收藏的文档包。'}
+            {selectedCollection !== 'all' ? (
+              <div className="flex flex-col items-center gap-3">
+                <span>当前集合下暂无文档包，可切换其他集合或上传至此集合。</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCollection('all')}
+                  className="cr-btn-ghost rounded-full px-3.5 py-1.5 text-xs font-semibold"
+                >
+                  查看全部集合
+                </button>
+              </div>
+            ) : tab === 'temp' ? (
+              '暂无临时文档包，拖入文件夹或 .zip 开始阅读吧。'
+            ) : (
+              '暂无永久收藏的文档包。'
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -483,31 +594,32 @@ export function ShelfView({
                       ? `上次：${savedFile}${savedPct > 0 ? ` · ${savedPct}%` : ''}`
                       : `入口：${item.entry_file}`}
                   </p>
-                  <div className="cr-muted mt-3 flex flex-wrap items-center gap-2 text-xs">
-                    <span>{item.file_count} 个文件</span>
-                    <span>·</span>
-                    <span>{formatBytes(item.total_bytes)}</span>
-                  </div>
                 </button>
 
-                <div className="mt-3 flex items-center gap-1.5">
-                  <Folder className="cr-muted h-3 w-3 shrink-0" />
-                  <select
-                    value={itemCollectionId}
-                    disabled={busyId === item.id}
-                    onChange={(e) => void handleMoveCollection(item, e.target.value)}
-                    aria-label={`移动「${item.title}」到集合`}
-                    className="cr-input max-w-44 rounded-lg border px-2 py-0.5 text-[11px] font-medium outline-none"
-                  >
-                    {collections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                <div className="cr-muted mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <span>{item.file_count} 个文件</span>
+                  <span>·</span>
+                  <span>{formatBytes(item.total_bytes)}</span>
+                  <span>·</span>
+                  <label className="inline-flex items-center gap-1">
+                    <Folder className="h-3 w-3 shrink-0" />
+                    <select
+                      value={itemCollectionId}
+                      disabled={busyId === item.id}
+                      onChange={(e) => void handleMoveCollection(item, e.target.value)}
+                      aria-label={`移动「${item.title}」到集合`}
+                      className="cr-input max-w-36 rounded-md border px-1.5 py-0.5 text-[11px] font-medium outline-none"
+                    >
+                      {collections.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
-                <div className="cr-border mt-4 flex items-center justify-between border-t pt-3">
+                <div className="cr-border mt-3 flex items-center justify-between border-t pt-2.5">
                   <span
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
                       item.is_pinned ? 'cr-badge-pin' : 'cr-badge-temp'
