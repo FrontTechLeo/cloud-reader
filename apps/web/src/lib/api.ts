@@ -14,9 +14,21 @@ export interface ArchiveFile {
   is_md: boolean;
 }
 
+export const DEFAULT_COLLECTION_ID = 'default';
+
+export interface Collection {
+  id: string;
+  uid: string;
+  name: string;
+  description?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface ArchiveListItem {
   id: string;
   title: string;
+  collection_id?: string;
   entry_file: string;
   is_pinned: boolean;
   file_count: number;
@@ -92,17 +104,65 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function listArchives(tab: 'temp' | 'pinned'): Promise<{ tab: string; items: ArchiveListItem[]; last_read?: LastRead | null }> {
-  return apiFetch(`/api/archives?tab=${tab}`);
+export function listArchives(
+  tab: 'temp' | 'pinned',
+  collectionId?: string,
+): Promise<{ tab: string; items: ArchiveListItem[]; last_read?: LastRead | null }> {
+  const params = new URLSearchParams({ tab });
+  if (collectionId && collectionId !== 'all') {
+    params.set('collection_id', collectionId);
+  }
+  return apiFetch(`/api/archives?${params.toString()}`);
+}
+
+export function listCollections(): Promise<{ items: Collection[] }> {
+  return apiFetch('/api/collections');
+}
+
+export function createCollection(name: string, description = ''): Promise<Collection> {
+  return apiFetch('/api/collections', {
+    method: 'POST',
+    body: JSON.stringify({ name, description }),
+  });
+}
+
+export function updateCollection(
+  id: string,
+  name: string,
+  description = '',
+): Promise<Collection> {
+  return apiFetch(`/api/collections/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name, description }),
+  });
+}
+
+export function deleteCollection(id: string): Promise<{ id: string; deleted: boolean }> {
+  return apiFetch(`/api/collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function moveArchiveCollection(
+  archiveId: string,
+  collectionId: string,
+): Promise<{ archive_id: string; collection_id: string }> {
+  return apiFetch(`/api/archives/${encodeURIComponent(archiveId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ collection_id: collectionId }),
+  });
 }
 
 export function initArchive(
   title: string,
   files: Array<{ path: string; size: number; mime: string }>,
+  collectionId?: string,
 ): Promise<InitArchiveResponse> {
   return apiFetch('/api/archives/init', {
     method: 'POST',
-    body: JSON.stringify({ title, files }),
+    body: JSON.stringify({
+      title,
+      files,
+      ...(collectionId ? { collection_id: collectionId } : {}),
+    }),
   });
 }
 

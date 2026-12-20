@@ -51,9 +51,14 @@ func (s *Server) Router() http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(AuthMiddleware(s.verifier, s.cfg.AllowedUIDs))
+		r.Get("/collections", s.handleListCollections)
+		r.Post("/collections", s.handleCreateCollection)
+		r.Patch("/collections/{id}", s.handleUpdateCollection)
+		r.Delete("/collections/{id}", s.handleDeleteCollection)
 		r.Post("/archives/init", s.handleInit)
 		r.Post("/archives/{id}/complete", s.handleComplete)
 		r.Get("/archives", s.handleList)
+		r.Patch("/archives/{id}", s.handleUpdateArchive)
 		r.Get("/archives/{id}/manifest", s.handleManifest)
 		r.Post("/archives/{id}/sign-assets", s.handleSignAssets)
 		r.Post("/archives/{id}/pin", s.handlePin)
@@ -72,8 +77,9 @@ type InitFileReq struct {
 }
 
 type InitArchiveReq struct {
-	Title string        `json:"title"`
-	Files []InitFileReq `json:"files"`
+	Title        string        `json:"title"`
+	CollectionID string        `json:"collection_id"`
+	Files        []InitFileReq `json:"files"`
 }
 
 func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
@@ -103,6 +109,17 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	collectionID, err := s.resolveCollectionID(r.Context(), uid, req.CollectionID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) {
+			writeError(w, http.StatusBadRequest, "collection not found")
+			return
+		}
+		log.Printf("resolve collection %s: %v", req.CollectionID, err)
+		writeError(w, http.StatusInternalServerError, "failed to resolve collection")
+		return
+	}
+
 	now := s.nowFn().UTC()
 	id, err := NewArchiveID(now)
 	if err != nil {
@@ -116,18 +133,19 @@ func (s *Server) handleInit(w http.ResponseWriter, r *http.Request) {
 	entryFile := SelectEntryFile(files, "")
 
 	archive := &Archive{
-		ID:         id,
-		UID:        uid,
-		Title:      title,
-		EntryFile:  entryFile,
-		GCSPrefix:  prefix,
-		IsPinned:   false,
-		Status:     "uploading",
-		FileCount:  len(files),
-		TotalBytes: totalBytes,
-		Files:      files,
-		CreatedAt:  now,
-		ExpiresAt:  &expiresAt,
+		ID:           id,
+		UID:          uid,
+		Title:        title,
+		CollectionID: collectionID,
+		EntryFile:    entryFile,
+		GCSPrefix:    prefix,
+		IsPinned:     false,
+		Status:       "uploading",
+		FileCount:    len(files),
+		TotalBytes:   totalBytes,
+		Files:        files,
+		CreatedAt:    now,
+		ExpiresAt:    &expiresAt,
 	}
 
 	if err := s.store.CreateArchive(r.Context(), archive); err != nil {
@@ -218,6 +236,7 @@ func (s *Server) handleComplete(w http.ResponseWriter, r *http.Request) {
 type ArchiveListItem struct {
 	ID               string     `json:"id"`
 	Title            string     `json:"title"`
+	CollectionID     string     `json:"collection_id"`
 	EntryFile        string     `json:"entry_file"`
 	IsPinned         bool       `json:"is_pinned"`
 	FileCount        int        `json:"file_count"`
@@ -243,11 +262,21 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	collectionFilter := strings.TrimSpace(r.URL.Query().Get("collection_id"))
+	if collectionFilter == "all" {
+		collectionFilter = ""
+	}
+
 	items := make([]ArchiveListItem, 0, len(archives))
 	for _, a := range archives {
+		cid := normalizeCollectionID(a.CollectionID)
+		if collectionFilter != "" && cid != collectionFilter {
+			continue
+		}
 		items = append(items, ArchiveListItem{
 			ID:               a.ID,
 			Title:            a.Title,
+			CollectionID:     cid,
 			EntryFile:        a.EntryFile,
 			IsPinned:         a.IsPinned,
 			FileCount:        a.FileCount,
@@ -322,6 +351,7 @@ func (s *Server) handleManifest(w http.ResponseWriter, r *http.Request) {
 		"archive": map[string]any{
 			"id":                a.ID,
 			"title":             a.Title,
+			"collection_id":     normalizeCollectionID(a.CollectionID),
 			"entry_file":        a.EntryFile,
 			"is_pinned":         a.IsPinned,
 			"file_count":        a.FileCount,
@@ -586,15 +616,243 @@ func (s *Server) loadOwnedArchive(ctx context.Context, uid, id string, checkExpi
 func (s *Server) handleDomainErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
-		writeError(w, http.StatusNotFound, "archive not found")
+		writeError(w, http.StatusNotFound, "resource not found")
 	case errors.Is(err, ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden")
 	case errors.Is(err, ErrExpired):
 		writeError(w, http.StatusGone, "archive has expired")
+	case errors.Is(err, ErrConflict):
+		writeError(w, http.StatusConflict, "resource already exists")
+	case errors.Is(err, ErrInvalidOperation):
+		writeError(w, http.StatusBadRequest, "invalid operation")
 	default:
 		log.Printf("internal error: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
 	}
+}
+
+func normalizeCollectionID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return DefaultCollectionID
+	}
+	return trimmed
+}
+
+func (s *Server) resolveCollectionID(ctx context.Context, uid, raw string) (string, error) {
+	cid := normalizeCollectionID(raw)
+	if cid == DefaultCollectionID {
+		return DefaultCollectionID, nil
+	}
+	col, err := s.store.GetCollection(ctx, cid)
+	if err != nil {
+		return "", err
+	}
+	if col.UID != uid {
+		return "", ErrForbidden
+	}
+	return cid, nil
+}
+
+type CollectionReq struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+func validateCollectionReq(req CollectionReq) (string, string, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return "", "", errors.New("collection name is required")
+	}
+	if len([]rune(name)) > 40 {
+		return "", "", errors.New("collection name must be at most 40 characters")
+	}
+	if strings.EqualFold(name, DefaultCollectionName) || strings.EqualFold(name, DefaultCollectionID) {
+		return "", "", errors.New("collection name is reserved")
+	}
+	desc := strings.TrimSpace(req.Description)
+	if len([]rune(desc)) > 200 {
+		return "", "", errors.New("collection description must be at most 200 characters")
+	}
+	return name, desc, nil
+}
+
+func (s *Server) handleListCollections(w http.ResponseWriter, r *http.Request) {
+	uid := UIDFromContext(r.Context())
+	custom, err := s.store.ListCollections(r.Context(), uid)
+	if err != nil {
+		log.Printf("list collections uid=%s: %v", uid, err)
+		writeError(w, http.StatusInternalServerError, "failed to list collections")
+		return
+	}
+	items := make([]Collection, 0, len(custom)+1)
+	items = append(items, Collection{
+		ID:          DefaultCollectionID,
+		UID:         uid,
+		Name:        DefaultCollectionName,
+		Description: "未指定集合的文档默认保存在这里",
+	})
+	items = append(items, custom...)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleCreateCollection(w http.ResponseWriter, r *http.Request) {
+	uid := UIDFromContext(r.Context())
+	var req CollectionReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	name, desc, err := validateCollectionReq(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	existing, err := s.store.ListCollections(r.Context(), uid)
+	if err != nil {
+		log.Printf("list collections before create uid=%s: %v", uid, err)
+		writeError(w, http.StatusInternalServerError, "failed to check existing collections")
+		return
+	}
+	for _, c := range existing {
+		if strings.EqualFold(c.Name, name) {
+			writeError(w, http.StatusConflict, "collection name already exists")
+			return
+		}
+	}
+
+	now := s.nowFn().UTC()
+	rawID, err := NewArchiveID(now)
+	if err != nil {
+		log.Printf("generate collection id: %v", err)
+		writeError(w, http.StatusInternalServerError, "failed to generate collection id")
+		return
+	}
+	col := &Collection{
+		ID:          "col_" + rawID,
+		UID:         uid,
+		Name:        name,
+		Description: desc,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := s.store.CreateCollection(r.Context(), col); err != nil {
+		log.Printf("create collection %s: %v", col.ID, err)
+		writeError(w, http.StatusInternalServerError, "failed to create collection")
+		return
+	}
+	writeJSON(w, http.StatusCreated, col)
+}
+
+func (s *Server) handleUpdateCollection(w http.ResponseWriter, r *http.Request) {
+	uid := UIDFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	if id == DefaultCollectionID {
+		writeError(w, http.StatusBadRequest, "default collection cannot be modified")
+		return
+	}
+	col, err := s.store.GetCollection(r.Context(), id)
+	if err != nil {
+		s.handleDomainErr(w, err)
+		return
+	}
+	if col.UID != uid {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	var req CollectionReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	name, desc, err := validateCollectionReq(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	existing, err := s.store.ListCollections(r.Context(), uid)
+	if err != nil {
+		log.Printf("list collections before update uid=%s: %v", uid, err)
+		writeError(w, http.StatusInternalServerError, "failed to check existing collections")
+		return
+	}
+	for _, c := range existing {
+		if c.ID != id && strings.EqualFold(c.Name, name) {
+			writeError(w, http.StatusConflict, "collection name already exists")
+			return
+		}
+	}
+
+	now := s.nowFn().UTC()
+	if err := s.store.UpdateCollection(r.Context(), id, name, desc, now); err != nil {
+		log.Printf("update collection %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "failed to update collection")
+		return
+	}
+	col.Name = name
+	col.Description = desc
+	col.UpdatedAt = now
+	writeJSON(w, http.StatusOK, col)
+}
+
+func (s *Server) handleDeleteCollection(w http.ResponseWriter, r *http.Request) {
+	uid := UIDFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	if id == DefaultCollectionID {
+		writeError(w, http.StatusBadRequest, "default collection cannot be deleted")
+		return
+	}
+	col, err := s.store.GetCollection(r.Context(), id)
+	if err != nil {
+		s.handleDomainErr(w, err)
+		return
+	}
+	if col.UID != uid {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if err := s.store.DeleteCollection(r.Context(), uid, id); err != nil {
+		log.Printf("delete collection %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "failed to delete collection")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "deleted": true})
+}
+
+type UpdateArchiveReq struct {
+	CollectionID string `json:"collection_id"`
+}
+
+func (s *Server) handleUpdateArchive(w http.ResponseWriter, r *http.Request) {
+	uid := UIDFromContext(r.Context())
+	id := chi.URLParam(r, "id")
+	if _, err := s.loadOwnedArchive(r.Context(), uid, id, false); err != nil {
+		s.handleDomainErr(w, err)
+		return
+	}
+	var req UpdateArchiveReq
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	cid, err := s.resolveCollectionID(r.Context(), uid, req.CollectionID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrForbidden) {
+			writeError(w, http.StatusBadRequest, "collection not found")
+			return
+		}
+		log.Printf("resolve collection for archive %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "failed to resolve collection")
+		return
+	}
+	if err := s.store.SetArchiveCollection(r.Context(), uid, id, cid); err != nil {
+		s.handleDomainErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"archive_id": id, "collection_id": cid})
 }
 
 func decodeJSON(r *http.Request, dst any) error {

@@ -54,16 +54,18 @@ func (f *fakeSigner) InvalidatePrefix(prefix string) {
 }
 
 type memStore struct {
-	archives map[string]*Archive
-	progress map[string]*ReadingProgress
-	lastRead map[string]*LastRead
+	archives    map[string]*Archive
+	progress    map[string]*ReadingProgress
+	lastRead    map[string]*LastRead
+	collections map[string]*Collection
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		archives: map[string]*Archive{},
-		progress: map[string]*ReadingProgress{},
-		lastRead: map[string]*LastRead{},
+		archives:    map[string]*Archive{},
+		progress:    map[string]*ReadingProgress{},
+		lastRead:    map[string]*LastRead{},
+		collections: map[string]*Collection{},
 	}
 }
 
@@ -168,6 +170,64 @@ func (m *memStore) DeleteLastReadIfArchive(_ context.Context, uid, archiveID str
 	if lr, ok := m.lastRead[uid]; ok && lr.ArchiveID == archiveID {
 		delete(m.lastRead, uid)
 	}
+	return nil
+}
+
+func (m *memStore) ListCollections(_ context.Context, uid string) ([]Collection, error) {
+	var out []Collection
+	for _, c := range m.collections {
+		if c.UID == uid {
+			out = append(out, *c)
+		}
+	}
+	return out, nil
+}
+
+func (m *memStore) GetCollection(_ context.Context, id string) (*Collection, error) {
+	c, ok := m.collections[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *c
+	return &cp, nil
+}
+
+func (m *memStore) CreateCollection(_ context.Context, c *Collection) error {
+	cp := *c
+	m.collections[c.ID] = &cp
+	return nil
+}
+
+func (m *memStore) UpdateCollection(_ context.Context, id, name, description string, now time.Time) error {
+	c, ok := m.collections[id]
+	if !ok {
+		return ErrNotFound
+	}
+	c.Name = name
+	c.Description = description
+	c.UpdatedAt = now
+	return nil
+}
+
+func (m *memStore) DeleteCollection(_ context.Context, uid, id string) error {
+	for _, a := range m.archives {
+		if a.UID == uid && a.CollectionID == id {
+			a.CollectionID = DefaultCollectionID
+		}
+	}
+	delete(m.collections, id)
+	return nil
+}
+
+func (m *memStore) SetArchiveCollection(_ context.Context, uid, archiveID, collectionID string) error {
+	a, ok := m.archives[archiveID]
+	if !ok {
+		return ErrNotFound
+	}
+	if a.UID != uid {
+		return ErrForbidden
+	}
+	a.CollectionID = collectionID
 	return nil
 }
 
@@ -447,5 +507,160 @@ func TestLastReadTrackingLifecycle(t *testing.T) {
 	}
 	if listResp.LastRead != nil {
 		t.Fatalf("expected nil last_read for expired archive, got %+v", listResp.LastRead)
+	}
+}
+
+func TestCollectionsCRUDAndArchiveAssignment(t *testing.T) {
+	store := newMemStore()
+	objs := &fakeObjects{existing: map[string]bool{}}
+	signer := &fakeSigner{}
+	cfg := Config{
+		ProjectID:          "test-proj",
+		GCSBucket:          "test-bucket",
+		SignerEmail:        "signer@test.iam.gserviceaccount.com",
+		AllowedUIDs:        map[string]struct{}{"u1": {}},
+		CORSAllowedOrigins: []string{"https://example.com"},
+		MaxFiles:           500,
+		MaxTotalBytes:      100 * 1024 * 1024,
+		MaxFileBytes:       20 * 1024 * 1024,
+		InitPerHour:        30,
+		InitBurst:          10,
+		SignMaxInline:      150,
+		TTLDays:            7,
+	}
+	verifier := &fakeVerifier{tokens: map[string]string{"good": "u1"}}
+	srv := NewServer(cfg, store, objs, signer, verifier)
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	srv.nowFn = func() time.Time { return now }
+	router := srv.Router()
+
+	// List starts with default collection
+	req := httptest.NewRequest(http.MethodGet, "/api/collections", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 list collections, got %d", rec.Code)
+	}
+	var colsResp struct {
+		Items []Collection `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &colsResp)
+	if len(colsResp.Items) != 1 || colsResp.Items[0].ID != DefaultCollectionID || colsResp.Items[0].Name != DefaultCollectionName {
+		t.Fatalf("expected default collection, got %+v", colsResp.Items)
+	}
+
+	// Create custom collection
+	req = httptest.NewRequest(http.MethodPost, "/api/collections", bytes.NewBufferString(`{"name":"Go 学习","description":"Golang 笔记"}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("want 201 create collection, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created Collection
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	// Duplicate name -> 409
+	req = httptest.NewRequest(http.MethodPost, "/api/collections", bytes.NewBufferString(`{"name":"go 学习"}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("want 409 duplicate collection, got %d", rec.Code)
+	}
+
+	// Reserved default name -> 400
+	req = httptest.NewRequest(http.MethodPost, "/api/collections", bytes.NewBufferString(`{"name":"默认"}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("want 400 reserved name, got %d", rec.Code)
+	}
+
+	// Upload without collection_id -> defaults to "default"
+	req = httptest.NewRequest(http.MethodPost, "/api/archives/init", bytes.NewBufferString(`{"title":"Doc Default","files":[{"path":"README.md","size":5,"mime":"text/markdown"}]}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("want 201 init default, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var initDefault struct {
+		ArchiveID string `json:"archive_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &initDefault)
+	aDefault, _ := store.GetArchive(context.Background(), initDefault.ArchiveID)
+	if aDefault.CollectionID != DefaultCollectionID {
+		t.Fatalf("expected default collection_id, got %q", aDefault.CollectionID)
+	}
+	_ = store.MarkArchiveReady(context.Background(), initDefault.ArchiveID, "README.md")
+
+	// Upload with custom collection_id
+	req = httptest.NewRequest(http.MethodPost, "/api/archives/init", bytes.NewBufferString(`{"title":"Doc Go","collection_id":"`+created.ID+`","files":[{"path":"README.md","size":5,"mime":"text/markdown"}]}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("want 201 init custom, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var initGo struct {
+		ArchiveID string `json:"archive_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &initGo)
+	_ = store.MarkArchiveReady(context.Background(), initGo.ArchiveID, "README.md")
+
+	// Filter archives by custom collection
+	req = httptest.NewRequest(http.MethodGet, "/api/archives?tab=temp&collection_id="+created.ID, nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	var listResp struct {
+		Items []ArchiveListItem `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Items) != 1 || listResp.Items[0].ID != initGo.ArchiveID || listResp.Items[0].CollectionID != created.ID {
+		t.Fatalf("unexpected filtered items: %+v", listResp.Items)
+	}
+
+	// Update collection name
+	req = httptest.NewRequest(http.MethodPatch, "/api/collections/"+created.ID, bytes.NewBufferString(`{"name":"Go 进阶","description":"updated"}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 update collection, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Move archive to custom collection
+	req = httptest.NewRequest(http.MethodPatch, "/api/archives/"+initDefault.ArchiveID, bytes.NewBufferString(`{"collection_id":"`+created.ID+`"}`))
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 move archive, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Cannot delete default collection
+	req = httptest.NewRequest(http.MethodDelete, "/api/collections/default", nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("want 400 deleting default collection, got %d", rec.Code)
+	}
+
+	// Delete custom collection -> archives reassigned to default
+	req = httptest.NewRequest(http.MethodDelete, "/api/collections/"+created.ID, nil)
+	req.Header.Set("Authorization", "Bearer good")
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 delete collection, got %d: %s", rec.Code, rec.Body.String())
+	}
+	aMoved, _ := store.GetArchive(context.Background(), initGo.ArchiveID)
+	if aMoved.CollectionID != DefaultCollectionID {
+		t.Fatalf("expected reassigned archive in default collection, got %q", aMoved.CollectionID)
 	}
 }

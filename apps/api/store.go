@@ -16,10 +16,26 @@ import (
 )
 
 var (
-	ErrNotFound  = errors.New("not found")
-	ErrForbidden = errors.New("forbidden")
-	ErrExpired   = errors.New("archive expired")
+	ErrNotFound         = errors.New("not found")
+	ErrForbidden        = errors.New("forbidden")
+	ErrExpired          = errors.New("archive expired")
+	ErrConflict         = errors.New("conflict")
+	ErrInvalidOperation = errors.New("invalid operation")
 )
+
+const (
+	DefaultCollectionID   = "default"
+	DefaultCollectionName = "默认"
+)
+
+type Collection struct {
+	ID          string    `firestore:"-" json:"id"`
+	UID         string    `firestore:"uid" json:"uid"`
+	Name        string    `firestore:"name" json:"name"`
+	Description string    `firestore:"description,omitempty" json:"description,omitempty"`
+	CreatedAt   time.Time `firestore:"created_at" json:"created_at"`
+	UpdatedAt   time.Time `firestore:"updated_at" json:"updated_at"`
+}
 
 type ArchiveFile struct {
 	Path string `firestore:"path" json:"path"`
@@ -29,10 +45,11 @@ type ArchiveFile struct {
 }
 
 type Archive struct {
-	ID         string        `firestore:"-" json:"id"`
-	UID        string        `firestore:"uid" json:"uid"`
-	Title      string        `firestore:"title" json:"title"`
-	EntryFile  string        `firestore:"entry_file" json:"entry_file"`
+	ID           string        `firestore:"-" json:"id"`
+	UID          string        `firestore:"uid" json:"uid"`
+	Title        string        `firestore:"title" json:"title"`
+	CollectionID string        `firestore:"collection_id,omitempty" json:"collection_id,omitempty"`
+	EntryFile    string        `firestore:"entry_file" json:"entry_file"`
 	GCSPrefix  string        `firestore:"gcs_prefix" json:"gcs_prefix"`
 	IsPinned   bool          `firestore:"is_pinned" json:"is_pinned"`
 	Status     string        `firestore:"status" json:"status"`
@@ -79,6 +96,12 @@ type ArchiveStore interface {
 	GetLastRead(ctx context.Context, uid string) (*LastRead, error)
 	UpsertLastRead(ctx context.Context, uid string, lr *LastRead) error
 	DeleteLastReadIfArchive(ctx context.Context, uid, archiveID string) error
+	ListCollections(ctx context.Context, uid string) ([]Collection, error)
+	GetCollection(ctx context.Context, id string) (*Collection, error)
+	CreateCollection(ctx context.Context, c *Collection) error
+	UpdateCollection(ctx context.Context, id, name, description string, now time.Time) error
+	DeleteCollection(ctx context.Context, uid, id string) error
+	SetArchiveCollection(ctx context.Context, uid, archiveID, collectionID string) error
 }
 
 type ObjectStore interface {
@@ -105,6 +128,10 @@ func (s *FirestoreStore) progressDoc(uid, archiveID string) *firestore.DocumentR
 
 func (s *FirestoreStore) lastReadDoc(uid string) *firestore.DocumentRef {
 	return s.client.Collection("reading_state").Doc(uid)
+}
+
+func (s *FirestoreStore) collectionDoc(id string) *firestore.DocumentRef {
+	return s.client.Collection("collections").Doc(id)
 }
 
 func (s *FirestoreStore) CreateArchive(ctx context.Context, a *Archive) error {
@@ -317,6 +344,124 @@ func (s *FirestoreStore) DeleteLastReadIfArchive(ctx context.Context, uid, archi
 			return tx.Delete(ref)
 		}
 		return nil
+	})
+}
+
+func (s *FirestoreStore) ListCollections(ctx context.Context, uid string) ([]Collection, error) {
+	// Single-field equality avoids requiring any custom Firestore composite index.
+	iter := s.client.Collection("collections").Where("uid", "==", uid).Documents(ctx)
+	defer iter.Stop()
+
+	var out []Collection
+	for {
+		snap, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		var c Collection
+		if err := snap.DataTo(&c); err != nil {
+			return nil, err
+		}
+		c.ID = snap.Ref.ID
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out, nil
+}
+
+func (s *FirestoreStore) GetCollection(ctx context.Context, id string) (*Collection, error) {
+	snap, err := s.collectionDoc(id).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var c Collection
+	if err := snap.DataTo(&c); err != nil {
+		return nil, err
+	}
+	c.ID = snap.Ref.ID
+	return &c, nil
+}
+
+func (s *FirestoreStore) CreateCollection(ctx context.Context, c *Collection) error {
+	_, err := s.collectionDoc(c.ID).Set(ctx, c)
+	return err
+}
+
+func (s *FirestoreStore) UpdateCollection(ctx context.Context, id, name, description string, now time.Time) error {
+	_, err := s.collectionDoc(id).Update(ctx, []firestore.Update{
+		{Path: "name", Value: name},
+		{Path: "description", Value: description},
+		{Path: "updated_at", Value: now},
+	})
+	return err
+}
+
+func (s *FirestoreStore) DeleteCollection(ctx context.Context, uid, id string) error {
+	// Reassign any archives belonging to this collection back to the default collection.
+	iter := s.client.Collection("archives").Where("uid", "==", uid).Documents(ctx)
+	defer iter.Stop()
+
+	batch := s.client.Batch()
+	batchCount := 0
+	for {
+		snap, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		var a Archive
+		if err := snap.DataTo(&a); err != nil {
+			return err
+		}
+		if a.CollectionID == id {
+			batch.Update(snap.Ref, []firestore.Update{
+				{Path: "collection_id", Value: DefaultCollectionID},
+			})
+			batchCount++
+			if batchCount >= 400 {
+				if _, err := batch.Commit(ctx); err != nil {
+					return err
+				}
+				batch = s.client.Batch()
+				batchCount = 0
+			}
+		}
+	}
+	batch.Delete(s.collectionDoc(id))
+	_, err := batch.Commit(ctx)
+	return err
+}
+
+func (s *FirestoreStore) SetArchiveCollection(ctx context.Context, uid, archiveID, collectionID string) error {
+	ref := s.archiveDoc(archiveID)
+	return s.client.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		snap, err := tx.Get(ref)
+		if err != nil {
+			if status.Code(err) == codes.NotFound {
+				return ErrNotFound
+			}
+			return err
+		}
+		var a Archive
+		if err := snap.DataTo(&a); err != nil {
+			return err
+		}
+		if a.UID != uid {
+			return ErrForbidden
+		}
+		return tx.Update(ref, []firestore.Update{
+			{Path: "collection_id", Value: collectionID},
+		})
 	})
 }
 
